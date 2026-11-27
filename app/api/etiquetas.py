@@ -120,6 +120,10 @@ async def ficha_do_contato(contato_id: str):
         "id": str(contato["_id"]),
         "nome": contato.get("nome"),
         "telefone": contato.get("telefone"),
+        # Vazio para quem so fala pela API oficial da Meta: la o webhook
+        # traz so nome e wa_id, sem foto. O painel cai no avatar com a
+        # inicial, que e o certo - melhor que imagem quebrada.
+        "foto_url": await contato_service.foto_atual(contato),
         "atendimento": modo_do_contato(contato),
         "atendimento_por": contato.get("atendimento_por"),
         "setor_padrao": contato.get("setor_padrao"),
@@ -163,3 +167,69 @@ async def adicionar_nota(contato_id: str, req: NotaRequest):
         return await contato_service.adicionar_nota(contato_id, req.texto, req.por)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+# ------------------------------------------------- modo de atendimento em massa
+
+class MassaRequest(BaseModel):
+    modo: str
+    por: str = "Administrador"
+    # True = mexe só em quem nunca foi classificado. Preserva cada escolha
+    # que a equipe já fez contato a contato.
+    apenas_sem_definicao: bool = False
+    # Trava proposital: quem chama precisa dizer quantos espera mudar. Sem
+    # isso, um clique distraído vira a loja inteira na IA.
+    confirmo_total: Optional[int] = None
+
+
+@router.get("/contatos-por-atendimento")
+async def contar_atendimento():
+    """Os números antes da decisão: quantos na Peper, quantos no manual."""
+    return {"sucesso": True, **(await contato_service.contar_por_atendimento())}
+
+
+@router.post("/contatos/atendimento-em-massa")
+async def atendimento_em_massa(req: MassaRequest):
+    """
+    Vira o modo de muitos contatos de uma vez.
+
+    Pede `confirmo_total` igual ao número que a contagem devolveu — trava
+    barata contra o pior caso: mandar a loja inteira para a IA sem querer
+    e só descobrir quando os clientes começarem a responder.
+    """
+    if req.modo not in MODOS:
+        raise HTTPException(400, f"Modo precisa ser um de: {', '.join(MODOS)}.")
+
+    numeros = await contato_service.contar_por_atendimento()
+    previstos = (
+        numeros["sem_definicao"]
+        if req.apenas_sem_definicao
+        else numeros["total"] - numeros[req.modo]
+    )
+
+    if req.confirmo_total is None:
+        return {
+            "sucesso": False,
+            "precisa_confirmar": True,
+            "previstos": previstos,
+            "numeros": numeros,
+            "mensagem": (
+                f"{previstos} contato(s) mudariam para '{req.modo}'. "
+                "Repita com confirmo_total igual a esse número."
+            ),
+        }
+
+    if req.confirmo_total != previstos:
+        raise HTTPException(
+            409,
+            f"A lista mudou desde a conferência: agora são {previstos}, "
+            f"não {req.confirmo_total}. Confira de novo antes de aplicar.",
+        )
+
+    try:
+        r = await contato_service.atendimento_em_massa(
+            req.modo, req.por, req.apenas_sem_definicao
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"sucesso": True, **r}

@@ -8,6 +8,8 @@ from app.services.mensagem_service import MensagemService
 from app.services.contato_service import ContatoService
 from app.services.fila_humana_service import FilaHumanaService
 from app.core.database import db
+from app.core.canal import canal_de
+from app.core import janela
 from app.core.whatsapp_api import WhatsAppAPI
 from app.utils.helpers import now_utc, now_utc_naive, format_iso_brasilia
 from bson import ObjectId
@@ -118,6 +120,14 @@ async def listar_todas_sessoes(search: Optional[str] = None):
                 # contato (modo de atendimento, etiquetas, notas) nao tem
                 # como saber de quem esta falando.
                 "contato_id": str(contato["_id"]) if contato else None,
+                # Foto ja gravada, sem renovar: renovar aqui seria uma
+                # chamada a Z-API POR LINHA da lista. A ficha do contato
+                # (aberta de uma em uma) e quem renova.
+                "foto_url": (contato or {}).get("foto_url"),
+                # A janela de 24h da Meta. O painel precisa dela ANTES de
+                # o atendente digitar — depois do erro já é tarde, a
+                # mensagem aparece escrita na tela e o cliente não recebe.
+                "janela": janela.estado(sessao, canal_de(sessao, contato)),
                 "atendimento": modo_do_contato(contato),
                 "etiquetas": (contato or {}).get("etiquetas", []),
                 "dono": sessao.get("atendente_id"),
@@ -273,9 +283,46 @@ async def get_sessao_mensagens(session_id: str):
 # ============================================
 # ENVIAR MENSAGEM DE TEXTO
 # ============================================
+async def _barrar_fora_da_janela(session_id: str) -> None:
+    """
+    Recusa o envio quando a janela de 24h da Meta já fechou.
+
+    Acontece ANTES de chamar a Meta de propósito. Se deixássemos a Meta
+    recusar, `meta_cloud_api._post` devolveria None e o painel mostraria
+    só "falha ao enviar", sem dizer que o problema é a janela nem o que
+    fazer a respeito. O atendente tentaria de novo, e de novo.
+    """
+    try:
+        consulta = {"_id": ObjectId(session_id)} if len(str(session_id)) == 24 else {"_id": session_id}
+        sessao = await db.db.sessoes.find_one(consulta)
+    except Exception:  # noqa: BLE001
+        return  # não dá para checar: deixa seguir e a Meta decide
+    if not sessao:
+        return
+    contato = None
+    if sessao.get("contato_id"):
+        try:
+            contato = await db.db.contatos.find_one({"_id": ObjectId(sessao["contato_id"])})
+        except Exception:  # noqa: BLE001
+            contato = None
+    situacao = janela.estado(sessao, canal_de(sessao, contato))
+    if situacao.get("pode_texto_livre"):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "erro": "janela_fechada",
+            "mensagem": situacao.get("motivo"),
+            "expirou_em": situacao.get("expirou_em"),
+            "saida": "Use um template aprovado para reabrir a conversa.",
+        },
+    )
+
+
 @router.post("/sessoes/{session_id}/enviar")
 async def enviar_mensagem_humana(session_id: str, request: MensagemRequest):
     try:
+        await _barrar_fora_da_janela(session_id)
         sessao_service = SessaoService()
         result = await sessao_service.enviar_mensagem_humana(
             session_id,
@@ -300,6 +347,7 @@ async def enviar_mensagem_humana(session_id: str, request: MensagemRequest):
 # ============================================
 @router.post("/sessoes/{session_id}/enviar-midia")
 async def enviar_midia_humana(session_id: str, request: MensagemMidiaRequest):
+    await _barrar_fora_da_janela(session_id)
     try:
         sessao_service = SessaoService()
         

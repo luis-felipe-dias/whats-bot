@@ -117,3 +117,31 @@ class WhatsAppAPI:
         except Exception as e:
             logger.warning(f"⚠️ Não foi possível resolver telefone via Z-API ({cleaned}): {str(e)}")
         return cleaned
+
+    async def foto_de_perfil(self, telefone: str) -> str:
+        """
+        URL da foto de perfil do contato.
+
+        POR QUE NAO BASTA O `senderPhoto` DO WEBHOOK
+        A propria Z-API avisa que o link que vem no webhook (e no
+        get-contacts) vive 48 horas e depois o app apaga. Guardar aquela
+        URL e ter foto quebrada na terca de manha. Este endpoint devolve
+        uma URL nova; quem chama decide de quanto em quanto tempo renova.
+
+        Devolve "" quando nao ha foto (cliente sem foto, ou foto so para
+        contatos) - e isso e normal, nao erro.
+        """
+        limpo = self._clean_phone_number(telefone)
+        url = (f"{self.base_url}/instances/{self.instance_id}"
+               f"/token/{self.instance_token}/profile-picture")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=4.0)) as client:
+                r = await client.get(url, params={"phone": limpo},
+                                     headers={"Client-Token": settings.zapi_client_token})
+            if r.status_code == 200:
+                return (r.json() or {}).get("link") or ""
+            logger.warning("Z-API profile-picture %s -> %s", limpo, r.status_code)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Falha ao buscar foto de %s: %s", limpo, e)
+        return ""
+

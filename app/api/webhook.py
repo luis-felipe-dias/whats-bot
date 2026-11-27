@@ -37,6 +37,12 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
         # (None) do que salvar o nome errado.
         chat_name = body.get("chatName") if is_group else (body.get("chatName") or body.get("senderName"))
         chat_lid = body.get("chatLid")
+        # A Z-API manda a foto do remetente no proprio evento. A URL vive
+        # 48h (a doc deles avisa), entao guardamos COM a data e renovamos
+        # depois - ver contato_service.foto_atual.
+        # A API oficial da Meta nao tem equivalente: o webhook de la traz
+        # so profile.name e wa_id, sem foto nenhuma.
+        foto_remetente = body.get("senderPhoto") or body.get("photo") or None
         phone = body.get("phone")
 
         # Quem mandou de fato a mensagem: em grupo, chatName é o nome DO
@@ -185,7 +191,8 @@ async def whatsapp_webhook(request: Request, background_tasks: BackgroundTasks):
             remetente_nome=remetente_nome,
             remetente_telefone=remetente_telefone,
             is_status_reply=is_status_reply,
-            reference_message_id=reference_message_id
+            reference_message_id=reference_message_id,
+            foto_remetente=foto_remetente
         )
         
         return JSONResponse(status_code=200, content={"status": "received"})
@@ -199,7 +206,7 @@ async def process_webhook_message_with_semaphore(*args, **kwargs):
     async with _semaphore:
         await process_webhook_message(*args, **kwargs)
 
-async def process_webhook_message(chat_lid: str, telefone: str, identificador: str, mensagem: str, message_id: str, tipo: str, from_me: bool, sender: str, is_group: bool, chat_name: str, file_url: str = None, file_name: str = None, mime_type: str = None, caption: str = None, remetente_nome: str = None, remetente_telefone: str = None, is_status_reply: bool = False, reference_message_id: str = None, canal: str = "zapi"):
+async def process_webhook_message(chat_lid: str, telefone: str, identificador: str, mensagem: str, message_id: str, tipo: str, from_me: bool, sender: str, is_group: bool, chat_name: str, file_url: str = None, file_name: str = None, mime_type: str = None, caption: str = None, remetente_nome: str = None, remetente_telefone: str = None, is_status_reply: bool = False, reference_message_id: str = None, canal: str = "zapi", foto_remetente: str = None):
     """Processa mensagem do webhook - OTIMIZADO"""
     try:
         # Buscar ou criar contato (com cache em memória)
@@ -220,6 +227,11 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
                 is_group=False
             )
         
+        # Foto do remetente, quando o canal manda (Z-API manda; a API
+        # oficial da Meta nao tem esse dado).
+        if foto_remetente and not is_group:
+            await contato_service.registrar_foto(contato["id"], foto_remetente)
+
         # Buscar sessão (com cache)
         sessao_service = SessaoService()
         sessao = await sessao_service.get_or_create_sessao(

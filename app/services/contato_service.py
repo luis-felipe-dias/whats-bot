@@ -237,6 +237,11 @@ class ContatoService:
             )
             promovidos = r.modified_count
 
+        # Quem nao tem o campo recebe o padrao. Quem JA tem fica como
+        # esta - inclusive os "manual" gravados na primeira migracao.
+        # Mudar em massa e decisao de gente, nao efeito colateral de um
+        # restart: /organizacao/contatos/atendimento-em-massa faz isso
+        # com confirmacao e contagem na tela.
         r = await db.db.contatos.update_many(
             {"atendimento": {"$exists": False}},
             {"$set": {"atendimento": settings.contato_atendimento_padrao}},
@@ -246,4 +251,97 @@ class ContatoService:
             logger.info("🔀 Migração de atendimento: %d para peper, %d para o padrão (%s).",
                         promovidos, r.modified_count, settings.contato_atendimento_padrao)
         return {"peper": promovidos, "padrao": r.modified_count}
+
+    async def registrar_foto(self, contato_id, url: str) -> None:
+        """Guarda a foto e QUANDO foi guardada — o link da Z-API vive 48h."""
+        if not url:
+            return
+        if isinstance(contato_id, str):
+            contato_id = ObjectId(contato_id)
+        await db.db.contatos.update_one(
+            {"_id": contato_id},
+            {"$set": {"foto_url": url, "foto_em": now_utc()}},
+        )
+
+    async def foto_atual(self, contato: dict, telefone: str = "") -> str:
+        """
+        A foto boa para exibir agora.
+
+        Se a guardada tem menos de 24h, serve. Passou disso, busca uma nova
+        na Z-API — o link antigo pode já ter morrido, e foto quebrada na
+        lista é pior que avatar com a inicial.
+
+        Na API oficial da Meta NÃO existe foto de perfil do cliente: o
+        webhook traz só `profile.name` e `wa_id`. Para contato que só
+        conversa por lá, isto devolve "" e o painel mostra a inicial.
+        """
+        from datetime import timedelta
+
+        url = contato.get("foto_url") or ""
+        em = contato.get("foto_em")
+        if url and em:
+            if em.tzinfo is not None:
+                em = em.replace(tzinfo=None)
+            from app.utils.helpers import now_utc_naive
+            if now_utc_naive() - em < timedelta(hours=24):
+                return url
+
+        telefone = telefone or contato.get("telefone") or ""
+        if not telefone or contato.get("is_group"):
+            return url
+
+        from app.core.whatsapp_api import WhatsAppAPI
+        nova = await WhatsAppAPI().foto_de_perfil(telefone)
+        if nova:
+            await self.registrar_foto(contato["_id"], nova)
+            return nova
+        return url
+
+    async def contar_por_atendimento(self) -> dict:
+        """Quantos contatos em cada modo — o número antes da decisão."""
+        total = await db.db.contatos.count_documents({"is_group": {"$ne": True}})
+        peper = await db.db.contatos.count_documents(
+            {"is_group": {"$ne": True}, "atendimento": "peper"}
+        )
+        manual = await db.db.contatos.count_documents(
+            {"is_group": {"$ne": True}, "atendimento": "manual"}
+        )
+        return {
+            "total": total,
+            "peper": peper,
+            "manual": manual,
+            "sem_definicao": total - peper - manual,
+            "padrao_novos": settings.contato_atendimento_padrao,
+        }
+
+    async def atendimento_em_massa(self, modo: str, por: str, apenas_sem_definicao: bool = False) -> dict:
+        """
+        Muda o modo de MUITOS contatos de uma vez.
+
+        Existe separado do restart de propósito. Virar 14 mil contatos
+        para "peper" significa a Peper começar a atender a loja inteira na
+        manhã seguinte — é uma decisão de negócio, e decisão de negócio
+        não pode ser efeito colateral de subir o serviço.
+
+        `apenas_sem_definicao` é a versão conservadora: mexe só em quem
+        nunca foi classificado, preservando cada escolha que a equipe já
+        fez contato a contato.
+        """
+        if modo not in MODOS:
+            raise ValueError(f"Modo inválido: {modo}.")
+
+        filtro: dict = {"is_group": {"$ne": True}}
+        if apenas_sem_definicao:
+            filtro["atendimento"] = {"$nin": list(MODOS)}
+        else:
+            filtro["atendimento"] = {"$ne": modo}
+
+        r = await db.db.contatos.update_many(
+            filtro,
+            {"$set": {"atendimento": modo, "atendimento_por": f"{por} (em massa)",
+                      "atendimento_em": now_utc()}},
+        )
+        logger.warning("🔀 Atendimento em massa: %d contato(s) para '%s' por %s.",
+                       r.modified_count, modo, por)
+        return {"ok": True, "alterados": r.modified_count, "modo": modo}
 

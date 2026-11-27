@@ -27,9 +27,10 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""           # assina o webhook — sem ele, porta aberta
     meta_verify_token: str = ""         # string que VOCÊ inventa, igual nos dois lados
 
-    # URL pública do backend, com HTTPS. A Meta não aceita IP nem HTTP,
-    # e é ela que monta o link da mídia que o painel abre.
-    backend_public_url: str = ""
+    # URL pública deste bot, com HTTPS. A Meta não aceita IP nem HTTP
+    # para webhook, e é ela que monta o link da mídia que o painel abre.
+    # Com o domínio novo: https://peper.grupoyup.com.br
+    backend_public_url: str = "https://peper.grupoyup.com.br"
 
     # ------------------------------------------------------------------
     # Peper IA (MVP) — faixa paralela à máquina de estados
@@ -56,9 +57,17 @@ class Settings(BaseSettings):
     # nao fala, mesmo em contato marcado como "peper".
     posse_minutos: int = 30
 
-    # Modo de atendimento de contato que ainda nao tem o campo gravado.
-    # "manual" de proposito: na duvida quem fala com o cliente e gente.
-    contato_atendimento_padrao: str = "manual"
+    # Modo de atendimento de contato NOVO.
+    # "peper" por decisao do Pablo (27/11): todo mundo passa pela triagem
+    # dela e depois a equipe muda caso a caso. Quem nunca falou com a loja
+    # e justamente quem mais ganha com a triagem.
+    #
+    # ATENCAO: isto vale para contato NOVO. Virar os ja existentes e uma
+    # acao separada e explicita (POST /organizacao/contatos/atendimento-em-massa),
+    # porque sao milhares de clientes reais de uma vez. E IA_ENABLED
+    # continua sendo o disjuntor geral: com ele desligado, ninguem e
+    # atendido por IA, por mais que o contato diga "peper".
+    contato_atendimento_padrao: str = "peper"
 
     # OpenAI
     openai_api_key: str = ""
@@ -81,6 +90,12 @@ class Settings(BaseSettings):
 
     # Backend de estoque (meu_projeto). O bot consulta produto AQUI,
     # nunca direto no Olist — um dono do token, um limitador.
+    #
+    # 127.0.0.1 continua sendo o padrão de propósito: bot e backend de
+    # estoque rodam na MESMA máquina, e tráfego que não sai do servidor
+    # não precisa dar a volta pela internet, pelo DNS e pelo TLS. O
+    # domínio público (api.grupoyup.com.br) é para o painel, que roda no
+    # navegador de quem atende.
     backend_estoque_url: str = "http://127.0.0.1:8000"
 
     # WhatsApp Config
