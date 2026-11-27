@@ -43,9 +43,22 @@ class Settings(BaseSettings):
     # Teto de consultas ao ERP por conversa. A cota do Olist é POR CONTA
     # e é dividida com o sync de reposição da Daiane.
     ia_max_consultas_erp: int = 3
-    # Minutos sem NENHUM atendente responder até a Peper reassumir a
-    # conversa. 0 desliga a devolução automática.
+    # Minutos que o cliente pode ficar na FILA sem nenhum atendente
+    # responder antes de a Peper reassumir. 0 desliga.
+    # Este prazo NAO e reposto quando o cliente manda outra mensagem: ele
+    # conta desde a entrada na fila. Era exatamente esse o bug de ate
+    # 25/11 - cliente insistindo reiniciava o relogio e a conversa nunca
+    # voltava para a Peper, ou pior, voltava uma ja atendida por gente.
     ia_retomar_apos_minutos: int = 15
+
+    # POSSE: minutos que a conversa pertence ao atendente depois que ele
+    # RESPONDE. Desliza a cada mensagem do cliente. Enquanto vale, a Peper
+    # nao fala, mesmo em contato marcado como "peper".
+    posse_minutos: int = 30
+
+    # Modo de atendimento de contato que ainda nao tem o campo gravado.
+    # "manual" de proposito: na duvida quem fala com o cliente e gente.
+    contato_atendimento_padrao: str = "manual"
 
     # OpenAI
     openai_api_key: str = ""

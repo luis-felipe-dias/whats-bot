@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+from app.core.atendimento import CAMPOS_SEM_POSSE, campos_de_posse, modo_do_contato
 from app.services.sessao_service import SessaoService
 from app.services.mensagem_service import MensagemService
 from app.services.contato_service import ContatoService
@@ -71,7 +72,12 @@ async def listar_todas_sessoes(search: Optional[str] = None):
         # painel mesmo com mensagem chegando todo dia. Ordenar por
         # ultima_interacao (atividade real) resolve isso pra grupos e
         # conversas antigas que voltaram a ficar ativas.
-        sessoes = await db.db.sessoes.find().sort("ultima_interacao", -1).to_list(length=150)
+        # `arquivada` entrou em 25/11: conversa parada sai da lista ativa
+        # em vez de ser apagada. O filtro usa $ne porque a esmagadora
+        # maioria dos documentos nao tem o campo.
+        sessoes = await db.db.sessoes.find(
+            {"arquivada": {"$ne": True}}
+        ).sort("ultima_interacao", -1).to_list(length=150)
         resultado = []
         for sessao in sessoes:
             contato_id = sessao.get("contato_id")
@@ -106,7 +112,17 @@ async def listar_todas_sessoes(search: Optional[str] = None):
                 "data_inicio": format_iso_brasilia(sessao.get("data_inicio")),
                 "ultima_interacao": format_iso_brasilia(sessao.get("ultima_interacao")),
                 "is_group": sessao.get("is_group", False),
-                "iniciada_por_atendente": sessao.get("iniciada_por_atendente", False)
+                "iniciada_por_atendente": sessao.get("iniciada_por_atendente", False),
+                # --- campos de 25/11: a Caixa de Entrada precisa deles.
+                # `contato_id` nao era devolvido, e sem ele o painel do
+                # contato (modo de atendimento, etiquetas, notas) nao tem
+                # como saber de quem esta falando.
+                "contato_id": str(contato["_id"]) if contato else None,
+                "atendimento": modo_do_contato(contato),
+                "etiquetas": (contato or {}).get("etiquetas", []),
+                "dono": sessao.get("atendente_id"),
+                "posse_expira_em": format_iso_brasilia(sessao.get("posse_expira_em")) if sessao.get("posse_expira_em") else None,
+                "pasta": sessao.get("pasta", "entrada"),
             })
 
         # A busca do painel manda "search" pra essa mesma rota há tempos,
@@ -165,26 +181,24 @@ async def iniciar_conversa_atendente(request: IniciarConversaRequest):
         if not sucesso:
             raise HTTPException(status_code=502, detail="Falha ao enviar mensagem pelo WhatsApp")
 
-        bot_suspenso_ate = now_utc_naive() + timedelta(minutes=30)
+        # A conversa nasce em POSSE de quem a iniciou — o mesmo mecanismo
+        # usado quando o atendente responde uma conversa da fila. Antes
+        # existia um campo só para este caso (`bot_suspenso_ate`), e quem
+        # assumia uma conversa já aberta não ganhava proteção nenhuma: o
+        # bot podia atropelar o atendente no meio do atendimento.
+        posse = campos_de_posse(request.atendente_nome)
+
         # setor_responsavel ficava None (valor de sessão nova criada por
-        # get_or_create_sessao) porque nada aqui setava - igual a uma
-        # sessão de funil de bot abandonada aos olhos do limpeza_worker
-        # (categoria "ativas inativas": status ativa + setor None), que
-        # apaga isso 3h depois. Era isso que fazia a conversa iniciada
-        # pelo atendente sumir e virar sessão nova de novo no próximo
-        # contato, se o cliente demorasse pra responder. Só setar o setor
-        # já resolve - NÃO mudar status pra "humano" aqui: o webhook trata
-        # status=="humano" como "nunca mais processar bot" (não olha pro
-        # bot_suspenso_ate), o que quebraria o "bot volta sozinho depois
-        # dos 30min" que essa rota promete no próprio docstring. Enquanto
-        # bot_suspenso_ate estiver no futuro o webhook já segura o bot de
-        # qualquer forma (ver webhook.py linha ~312), então "ativa" aqui
-        # está certo.
+        # get_or_create_sessao) e, aos olhos do limpeza_worker, isso era
+        # igual a uma sessão de funil abandonada. Só setar o setor resolve.
         await sessao_service.atualizar_sessao(sessao["id"], {
-            "bot_suspenso_ate": bot_suspenso_ate,
+            **posse,
             "iniciada_por_atendente": True,
             "human_response_sent": True,
             "aguardando_atendente": False,
+            "atendente_id": request.atendente_nome,
+            "pasta": "entrada",
+            "atendido_por": "humano",
             "setor_responsavel": sessao.get("setor_responsavel") or "atendimento"
         })
 
@@ -205,7 +219,7 @@ async def iniciar_conversa_atendente(request: IniciarConversaRequest):
             "sucesso": True,
             "sessao_id": sessao["id"],
             "contato": {"id": contato["id"], "nome": contato.get("nome"), "telefone": telefone},
-            "bot_suspenso_ate": bot_suspenso_ate.isoformat()
+            "posse_expira_em": posse["posse_expira_em"].isoformat()
         }
     except HTTPException:
         raise

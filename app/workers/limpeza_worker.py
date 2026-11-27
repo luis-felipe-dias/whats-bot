@@ -1,4 +1,23 @@
 # app/workers/limpeza_worker.py
+"""
+Arquiva conversa parada. NAO apaga mais nada.
+
+O QUE MUDOU EM 25/11/2026 E POR QUE
+Ate aqui este worker rodava a cada 30 min e, para sessao parada ha 7 dias,
+fazia delete_many em mensagens, fila_envio, fila_humana e eventos, mais
+delete_one na sessao. O historico do cliente sumia. Uma segunda rotina
+(_remover_dados_orfaos) apagava mensagem cuja sessao nao existia mais, o
+que tornava a perda definitiva.
+
+Isso e incompativel com tudo que estamos construindo: pasta "Concluidos",
+historico no painel do contato, auditoria de quem respondeu. Dado apagado
+nao volta, e ninguem percebe que sumiu.
+
+Agora a sessao parada recebe `arquivada=True` e sai da lista ativa. As
+mensagens ficam. Se um dia for preciso apagar de verdade, sera com prazo
+muito maior e decisao explicita de quem manda - nunca como efeito colateral
+de uma limpeza automatica.
+"""
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -7,6 +26,9 @@ from bson import ObjectId
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Dias de inatividade até a conversa sair da lista ativa (sem apagar nada).
+DIAS_ATE_ARQUIVAR = 7
 
 class LimpezaWorker:
     def __init__(self):
@@ -44,30 +66,34 @@ class LimpezaWorker:
     async def _limpar_sessoes_antigas(self):
         try:
             agora = datetime.now(timezone.utc)
-            limite_3h = agora - timedelta(days=7)  # MVP: era 3h e apagava o contexto do dia
+            # O nome antigo era `limite_3h` e o valor ja era 7 dias ha
+            # tempos. Nome que mente e armadilha para quem le com pressa.
+            limite_arquivo = agora - timedelta(days=DIAS_ATE_ARQUIVAR)
             
             # NUNCA REMOVER GRUPOS
             # 1. Finalizadas
             sessoes_finalizadas = await db.db.sessoes.find({
                 "status": "finalizada",
-                "ultima_interacao": {"$lt": limite_3h},
-                "is_group": {"$ne": True}
+                "ultima_interacao": {"$lt": limite_arquivo},
+                "is_group": {"$ne": True},
+                "arquivada": {"$ne": True}
             }).to_list(length=None)
             
             for sessao in sessoes_finalizadas:
-                await self._remover_sessao(sessao, "finalizada")
+                await self._arquivar_sessao(sessao, "finalizada")
             
             # 2. Ativas inativas
             sessoes_inativas = await db.db.sessoes.find({
                 "status": "ativa",
                 "setor_responsavel": None,
                 "aguardando_atendente": False,
-                "ultima_interacao": {"$lt": limite_3h},
-                "is_group": {"$ne": True}
+                "ultima_interacao": {"$lt": limite_arquivo},
+                "is_group": {"$ne": True},
+                "arquivada": {"$ne": True}
             }).to_list(length=None)
             
             for sessao in sessoes_inativas:
-                await self._remover_sessao(sessao, "inativa")
+                await self._arquivar_sessao(sessao, "inativa")
 
             # 3. Humanas respondidas - o Pablo confirmou que quer manter essa
             # limpeza (cliente sumiu por 3h depois do atendente responder).
@@ -79,61 +105,81 @@ class LimpezaWorker:
             sessoes_humanas = await db.db.sessoes.find({
                 "status": {"$in": ["humano", "aguardando_atendente"]},
                 "human_response_sent": True,
-                "ultima_interacao": {"$lt": limite_3h},
-                "is_group": {"$ne": True}
+                "ultima_interacao": {"$lt": limite_arquivo},
+                "is_group": {"$ne": True},
+                "arquivada": {"$ne": True}
             }).to_list(length=None)
 
             for sessao in sessoes_humanas:
-                await self._remover_sessao(sessao, "humana_respondida")
+                await self._arquivar_sessao(sessao, "humana_respondida")
 
             total = len(sessoes_finalizadas) + len(sessoes_inativas) + len(sessoes_humanas)
             if total > 0:
-                logger.info(f"🗑️ Limpeza concluída: {total} sessões removidas")
+                logger.info(f"📦 {total} sessão(ões) arquivada(s). Nada foi apagado.")
             
         except Exception as e:
             logger.error(f"Erro na limpeza: {str(e)}")
     
-    async def _remover_sessao(self, sessao: dict, motivo: str):
+    async def _arquivar_sessao(self, sessao: dict, motivo: str):
+        """
+        Tira da lista ativa e preserva tudo. O oposto do que esta funcao
+        fazia antes.
+        """
         try:
             sessao_id = str(sessao["_id"])
-            
-            # NUNCA REMOVER GRUPOS
-            if sessao.get("is_group") == True:
+
+            if sessao.get("is_group") is True:
                 logger.info(f"⏭️ Ignorando grupo: {sessao_id}")
                 return
-            
-            logger.info(f"🗑️ Removendo sessão {sessao_id} - {motivo}")
-            
-            await db.db.mensagens.delete_many({"sessao_id": sessao_id})
-            await db.db.fila_envio.delete_many({"sessao_id": sessao_id})
-            await db.db.fila_humana.delete_many({"sessao_id": sessao_id})
-            await db.db.eventos.delete_many({"sessao_id": sessao_id})
-            await db.db.sessoes.delete_one({"_id": sessao["_id"]})
-            
-            logger.info(f"✅ Sessão {sessao_id} removida")
-            
+
+            await db.db.sessoes.update_one(
+                {"_id": sessao["_id"]},
+                {"$set": {
+                    "arquivada": True,
+                    "arquivada_em": datetime.now(timezone.utc),
+                    "arquivada_motivo": motivo,
+                    # A conversa sai da Entrada, mas continua existindo.
+                    "pasta": "concluidos",
+                    "posse_de": None,
+                    "posse_expira_em": None,
+                }},
+            )
+
+            # A fila de ENVIO e a unica coisa que some: mensagem pendente de
+            # uma semana atras nao pode sair agora, ia chegar sem contexto
+            # nenhum no WhatsApp do cliente.
+            await db.db.fila_envio.delete_many({"sessao_id": sessao_id, "status": "pendente"})
+
+            logger.info(f"📦 Sessão {sessao_id} arquivada ({motivo}).")
+
         except Exception as e:
-            logger.error(f"Erro ao remover: {str(e)}")
+            logger.error(f"Erro ao arquivar: {str(e)}")
     
     async def _remover_dados_orfãos(self):
+        """
+        Só limpa fila de ENVIO pendente sem sessão — isso é lixo de verdade:
+        mensagem que nunca vai sair.
+
+        A versão antiga apagava `mensagens` cujo `sessao_id` não constava
+        mais em `sessoes`. Como a outra rotina apagava a sessão primeiro,
+        as duas juntas destruíam o histórico em dois passos, e com uma
+        varredura de coleção inteira a cada 30 minutos. Mensagem órfã não
+        atrapalha ninguém; mensagem apagada não volta.
+        """
         try:
             sessoes = await db.db.sessoes.find({}, {"_id": 1}).to_list(length=None)
             ids_sessoes = [str(s["_id"]) for s in sessoes]
-            
             if not ids_sessoes:
                 return
-            
-            resultado_msg = await db.db.mensagens.delete_many({"sessao_id": {"$nin": ids_sessoes}})
-            resultado_fila = await db.db.fila_envio.delete_many({"sessao_id": {"$nin": ids_sessoes}})
-            resultado_humana = await db.db.fila_humana.delete_many({"sessao_id": {"$nin": ids_sessoes}})
-            resultado_eventos = await db.db.eventos.delete_many({"sessao_id": {"$nin": ids_sessoes}})
-            
-            total = resultado_msg.deleted_count + resultado_fila.deleted_count + resultado_humana.deleted_count + resultado_eventos.deleted_count
-            if total > 0:
-                logger.info(f"🗑️ Dados órfãos: Mensagens: {resultado_msg.deleted_count}")
-            
+
+            resultado = await db.db.fila_envio.delete_many(
+                {"sessao_id": {"$nin": ids_sessoes}, "status": "pendente"}
+            )
+            if resultado.deleted_count:
+                logger.info(f"🧹 {resultado.deleted_count} envio(s) pendente(s) sem sessão removido(s).")
+
         except Exception as e:
-            logger.error(f"Erro ao remover órfãos: {str(e)}")
+            logger.error(f"Erro ao limpar órfãos: {str(e)}")
 
 _limpeza_worker = LimpezaWorker()
 

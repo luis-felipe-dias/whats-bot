@@ -307,30 +307,56 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
                 )
                 return
             
-            # ATENDIMENTO HUMANO
-            if sessao.get("status") == "humano":
-                from app.services.ia_handler import (
-                    cliente_pediu_bot,
-                    devolucao_automatica_elegivel,
-                    devolver_para_ia,
-                    ia_deve_atender,
-                )
+            # ---------------------------------------------------------
+            # QUEM RESPONDE ESTE CLIENTE
+            #
+            # A ordem importa e foi definida pelo Pablo em 25/11/2026:
+            #   1. POSSE  - o atendente respondeu ha pouco: a conversa e
+            #      dele e nada automatico fala, nem em contato "peper".
+            #   2. MODO DO CONTATO - campo no Mongo, nao mais IA_NUMEROS.
+            #      "peper" faz a triagem; "manual" so espera gente.
+            #   3. Quem ainda nao tem modo gravado cai no menu de sempre.
+            # ---------------------------------------------------------
+            from app.core.atendimento import (
+                MODOS,
+                modo_do_contato,
+                peper_responde,
+                posse_ativa,
+            )
+            from app.services.ia_handler import (
+                cliente_pediu_bot,
+                devolucao_automatica_elegivel,
+                devolver_para_ia,
+                ia_responder,
+            )
 
-                # Só faz sentido devolver para a IA se a IA atende este número.
-                if ia_deve_atender(telefone):
+            tem_modo = (contato.get("atendimento") or "").strip().lower() in MODOS
+            e_peper = peper_responde(contato, telefone)
+
+            # 1. POSSE — substituiu `bot_suspenso_ate`, que so existia
+            #    quando o atendente INICIAVA a conversa pelo painel. Quem
+            #    assumia uma conversa da fila nao ganhava protecao nenhuma.
+            if posse_ativa(sessao):
+                # A mensagem do cliente desliza a janela: ele respondeu,
+                # entao a conversa continua sendo do atendente.
+                await sessao_service.cliente_enviou_mensagem(sessao["id"])
+                return
+
+            # 2. Conversa que ja esta com a equipe
+            if sessao.get("status") == "humano":
+                if e_peper:
                     motivo = None
                     if cliente_pediu_bot(mensagem):
                         motivo = "cliente pediu o bot"
                     elif await devolucao_automatica_elegivel(sessao):
-                        # Ninguém pegou o atendimento no prazo. Em vez de
-                        # deixar o cliente falando sozinho (que foi o que
-                        # aconteceu no primeiro teste), a Peper reassume.
+                        # Ninguem respondeu dentro do prazo da fila. Em vez
+                        # de deixar o cliente falando sozinho, a Peper
+                        # reassume.
                         motivo = "ninguem atendeu no prazo"
 
                     if motivo and await devolver_para_ia(sessao["id"], motivo):
                         sessao["status"] = "ativa"
                         sessao["aguardando_atendente"] = False
-                        from app.services.ia_handler import ia_responder
                         await ia_responder(
                             sessao=sessao,
                             contato=contato,
@@ -342,25 +368,13 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
                         )
                         return
 
+                # Contato manual nunca volta para a Peper: nao ha para onde
+                # devolver. A conversa segue na fila, esperando uma pessoa.
                 await sessao_service.cliente_enviou_mensagem(sessao["id"])
                 return
 
-            # ATENDENTE INICIOU A CONVERSA (primeira mensagem foi do painel)
-            # Bot fica calado por 30min - mesma janela usada em outras regras
-            # do painel - pra não atropelar o atendente assim que o cliente
-            # responder. Passado esse tempo sem novo aviso, o bot volta sozinho.
-            bot_suspenso_ate = sessao.get("bot_suspenso_ate")
-            if bot_suspenso_ate and now_utc_naive() < bot_suspenso_ate:
-                await sessao_service.cliente_enviou_mensagem(sessao["id"])
-                return
-
-            # ---------------------------------------------------------
-            # FAIXA IA (MVP) — antes da máquina de estados.
-            # Só entra para os telefones de IA_NUMEROS com IA_ENABLED=true.
-            # Para todo o resto, o fluxo abaixo continua idêntico.
-            # ---------------------------------------------------------
-            from app.services.ia_handler import ia_deve_atender, ia_responder
-            if ia_deve_atender(telefone):
+            # 3. Peper atende
+            if e_peper:
                 await ia_responder(
                     sessao=sessao,
                     contato=contato,
@@ -372,6 +386,16 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
                 )
                 return
 
+            # 4. Contato manual: direto para a fila, sem menu.
+            if tem_modo and modo_do_contato(contato) == "manual":
+                await sessao_service.encaminhar_para_atendente(
+                    sessao["id"],
+                    setor=contato.get("setor_padrao") or "atendimento",
+                    motivo="contato manual",
+                )
+                return
+
+            # 5. Sem modo gravado ainda: menu de botoes, como sempre foi.
             # PROCESSAR RESPOSTA DO BOT
             from app.core.state_machine import StateMachine
             sm = StateMachine()

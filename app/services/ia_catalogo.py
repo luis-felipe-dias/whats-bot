@@ -49,6 +49,17 @@ def _saldo_vendavel(produto: Dict[str, Any]) -> int:
     return sum(int(estoque.get(d) or 0) for d in DEPOSITOS_VENDAVEIS)
 
 
+def _ativo(produto: Dict[str, Any]) -> bool:
+    """
+    Produto inativo ou excluído no Olist não se oferece, mesmo com sobra
+    de saldo. Ausência de `situacao` conta como ATIVO de propósito: o
+    espelho só grava esse campo quando o produto passa pela validação, e
+    tratar "ainda não sei" como inativo esconderia metade do catálogo.
+    """
+    situacao = (produto.get("tiny") or {}).get("situacao")
+    return situacao in (None, "", "A")
+
+
 def _resumir(codigo: str, produto: Dict[str, Any]) -> Dict[str, Any]:
     """Só o que a IA precisa para redigir. Menos campo = menos token."""
     return {
@@ -166,45 +177,142 @@ def _variacoes(termo: str) -> List[str]:
 # Ferramenta 1 — buscar (espelho, 0 chamadas ao Olist)
 # ---------------------------------------------------------------------- #
 
-async def buscar_produto(termo: str, limite: int = 5) -> Dict[str, Any]:
+# Serviços têm saldo zero por natureza — impressão, cópia, encadernação.
+# Filtrar por estoque esconderia o catálogo inteiro de serviço, que foi o
+# que aconteceu na primeira versão. Então o filtro de saldo NÃO se aplica
+# quando o cliente está pedindo serviço.
+TERMOS_SERVICO = {
+    "impressao", "impressoes", "copia", "copias", "xerox", "encadernacao",
+    "plastificacao", "laminacao", "digitalizacao", "scanner", "foto 3x4",
+}
+
+MAX_CANDIDATOS = 80   # quanto o espelho devolve por tentativa (custo zero)
+MAX_OPCOES = 5        # quanto a IA vê. Mais que isso vira lista despejada.
+MAX_MARCAS = 4
+
+
+def _marca(descricao: str) -> str:
     """
-    SEM filtro de estoque, de propósito.
+    O cadastro da loja nomeia "DESCRIÇÃO ... | MARCA". A marca é o que o
+    cliente usa para escolher ("tem da Tilibra?"), então ela precisa sair
+    do nome e virar campo.
+    """
+    if "|" in (descricao or ""):
+        return descricao.rsplit("|", 1)[1].strip().upper()
+    return ""
 
-    A primeira versão mandava filtro_estoque="com_estoque" e isso
-    escondia TODO serviço do catálogo: impressão, cópia, encadernação e
-    plastificação têm saldo zero por natureza, porque não são itens de
-    prateleira. O cliente perguntava "impressão" e a Peper não achava
-    nada, concluía que não sabia o preço e passava para a equipe.
 
-    Agora vem tudo e o saldo vai junto no resultado. Quem decide o que
-    dizer é a IA, orientada pelo prompt: saldo zero em produto é "acabou",
-    saldo zero em serviço não quer dizer nada.
+def _e_servico(termo_normalizado: str) -> bool:
+    return any(t in termo_normalizado for t in TERMOS_SERVICO)
+
+
+async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]:
+    """
+    Devolve POSSIBILIDADES, não uma amostra aleatória.
+
+    O QUE MUDOU E POR QUÊ (13/11/2026)
+    A versão anterior pedia 5 produtos ao espelho e entregava os 5
+    primeiros que viessem — a ordem do arquivo, sem critério. Com 14 mil
+    itens ativos, "caderno" devolvia cinco cadernos quaisquer, às vezes
+    todos sem saldo, e a Peper oferecia o que a loja não tinha. O cliente
+    pedia opções e recebia uma lista curta e ruim.
+
+    Agora: o espelho devolve até 80 candidatos (custo zero, é local), e
+    aqui se monta o que a atendente de verdade diria — "tem caderno da
+    Tilibra a partir de R$ 12,90, temos mais 40 opções". Para isso a
+    ferramenta entrega faixa de preço, marcas disponíveis e as opções
+    mais baratas COM SALDO, nessa ordem.
+
+    FORA DE ESTOQUE NÃO É OPÇÃO. Produto com saldo zero não entra em
+    `opcoes`. Se nenhum tiver saldo, ele vai para `esgotados`, separado e
+    rotulado, para a IA dizer "esse acabou" em vez de oferecer.
     """
     for tentativa, termo_usado in enumerate(_variacoes(termo), start=1):
         dados = await _get(
             "/estoque/produtos/buscar",
-            {"termo": termo_usado, "limite": limite},
+            {"termo": termo_usado, "limite": MAX_CANDIDATOS},
         )
         if dados is None:
-            return {"ok": False, "motivo": "catalogo_indisponivel", "produtos": []}
+            return {"ok": False, "motivo": "catalogo_indisponivel", "opcoes": []}
 
-        produtos: List[Dict[str, Any]] = [
-            _resumir(codigo, p) for codigo, p in (dados.get("produtos") or {}).items()
+        # O filtro de situação roda sobre o produto CRU: `_resumir` é
+        # usado também na confirmação de preço, e campo de controle não
+        # pode vazar para o prompt.
+        achados = [
+            _resumir(codigo, p)
+            for codigo, p in (dados.get("produtos") or {}).items()
+            if _ativo(p)
         ]
-        if produtos:
+        if not achados:
+            continue
+
+        servico = _e_servico(_normalizar(termo))
+        vendaveis = achados if servico else [p for p in achados if (p.get("saldo") or 0) > 0]
+        esgotados = [] if servico else [p for p in achados if (p.get("saldo") or 0) <= 0]
+
+        # Preço zero é cadastro incompleto, não promoção: não se oferece.
+        com_preco = [p for p in vendaveis if (p.get("preco") or 0) > 0]
+        com_preco.sort(key=lambda p: p["preco"])
+
+        # --- marcas, para a IA conseguir perguntar algo útil em vez de
+        #     "qual você quer?" diante de 300 resultados.
+        por_marca: Dict[str, Dict[str, Any]] = {}
+        for p in com_preco:
+            m = _marca(p.get("descricao") or "")
+            if not m:
+                continue
+            atual = por_marca.setdefault(m, {"marca": m, "qtd": 0, "a_partir_de": p["preco"]})
+            atual["qtd"] += 1
+            atual["a_partir_de"] = min(atual["a_partir_de"], p["preco"])
+        marcas = sorted(por_marca.values(), key=lambda m: -m["qtd"])[:MAX_MARCAS]
+
+        total = dados.get("total_encontrados", len(achados))
+        opcoes = com_preco[:limite]
+
+        if not opcoes:
+            # Existe no cadastro, mas não dá para vender hoje.
             return {
                 "ok": True,
                 "termo_usado": termo_usado,
-                "tentativa": tentativa,
-                "total_encontrados": dados.get("total_encontrados", len(produtos)),
-                # Mostrados = os primeiros `limite`. Se achou 300, a IA tem
-                # que pedir para o cliente refinar, não despejar lista.
-                "produtos": produtos[:limite],
+                "total": total,
+                "disponiveis": 0,
+                "opcoes": [],
+                "esgotados": [
+                    {"descricao": p["descricao"], "codigo": p["codigo"]}
+                    for p in esgotados[:3]
+                ],
+                "instrucao": (
+                    "Encontrei no cadastro, mas sem saldo na loja. NÃO ofereça "
+                    "esses itens. Diga que no momento não tem e ofereça procurar "
+                    "algo parecido, ou chame a equipe se o cliente quiser encomendar."
+                ),
             }
 
-    return {"ok": True, "total_encontrados": 0, "produtos": [],
-            "observacao": "Nada encontrado nem com variações do termo. "
-                          "Pergunte a marca ou o tipo exato antes de afirmar que não tem."}
+        return {
+            "ok": True,
+            "termo_usado": termo_usado,
+            "tentativa": tentativa,
+            "total": total,
+            "disponiveis": len(com_preco),
+            "a_partir_de": com_preco[0]["preco"],
+            "ate": com_preco[-1]["preco"],
+            "marcas": marcas,
+            "opcoes": opcoes,
+            "tem_mais": len(com_preco) > len(opcoes),
+            "instrucao": (
+                "Ofereça no máximo 3 dessas opções, da mais barata para a mais "
+                "cara, e diga que há outras. Use `a_partir_de` para dar o 'a partir "
+                "de R$'. Se `marcas` tiver mais de uma, pergunte a marca ou o tipo "
+                "em vez de listar tudo. Só fale um valor depois de confirmar com "
+                "confirmar_preco_estoque."
+            ),
+        }
+
+    return {
+        "ok": True, "total": 0, "disponiveis": 0, "opcoes": [],
+        "instrucao": "Nada encontrado nem com variações do termo. Pergunte a "
+                     "marca ou o tipo exato antes de afirmar que não tem.",
+    }
 
 
 # ---------------------------------------------------------------------- #

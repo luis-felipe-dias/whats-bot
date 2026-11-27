@@ -3,6 +3,8 @@ from app.core.database import db
 from datetime import datetime, timezone
 from bson import ObjectId
 from app.core.config import TIMEZONE
+from app.core.atendimento import campos_de_posse
+from app.core.config import settings
 from app.utils.helpers import now_utc, format_iso_brasilia
 import logging
 
@@ -188,13 +190,16 @@ class SessaoService:
     
     async def registrar_resposta_atendente(self, sessao_id: str, atendente_id: str = None):
         try:
+            # RESPONDER e o que transfere a conversa para o atendente.
+            # Abrir ou "pegar" nao vale: o Pablo foi explicito em 25/11.
             await self.atualizar_sessao(sessao_id, {
                 "human_response_sent": True,
                 "aguardando_atendente": False,
                 "aguardando_desde": None,
-                "atendente_id": atendente_id
+                "atendente_id": atendente_id,
+                **campos_de_posse(atendente_id),
             })
-            logger.info(f"💬 Atendente respondeu - aguardando_atendente=False")
+            logger.info("💬 Atendente respondeu — posse aberta por %s min.", settings.posse_minutos)
         except Exception as e:
             logger.error(f"Erro ao registrar resposta: {str(e)}")
             raise
@@ -232,12 +237,22 @@ class SessaoService:
             # humano de fato mandou mensagem (nunca acontece no fluxo só-bot).
             if status in ["humano", "aguardando_atendente", "ativa"]:
                 if human_response_sent == True:
+                    # CORRIGIDO EM 25/11/2026.
+                    # Antes isto gravava "aguardando_desde": now_utc() a
+                    # cada mensagem do cliente. Como o prazo de devolucao
+                    # para a Peper conta a partir desse campo, uma conversa
+                    # JA ATENDIDA por gente voltava para o bot sempre que o
+                    # atendente demorava 15 min para responder a mensagem
+                    # seguinte - o oposto da regra. Agora `aguardando_desde`
+                    # so e marcado quando a conversa ENTRA na fila; a
+                    # mensagem do cliente renova a POSSE do atendente, nao o
+                    # relogio da fila.
                     await self.atualizar_sessao(sessao_id, {
                         "aguardando_atendente": True,
                         "human_response_sent": False,
-                        "aguardando_desde": now_utc()
+                        **campos_de_posse(sessao.get("posse_de") or sessao.get("atendente_id")),
                     })
-                    logger.info(f"📨 Cliente enviou mensagem após resposta - aguardando_atendente=True")
+                    logger.info("📨 Cliente respondeu — posse do atendente renovada.")
                 else:
                     logger.info(f"⏳ Cliente aguardando atendente - mensagem salva")
             else:
@@ -251,7 +266,8 @@ class SessaoService:
     async def listar_sessoes_abertas(self):
         try:
             sessoes = await db.db.sessoes.find({
-                "status": {"$in": ["humano", "aguardando_atendente"]}
+                "status": {"$in": ["humano", "aguardando_atendente"]},
+                "arquivada": {"$ne": True},
             }).sort("data_inicio", 1).to_list(length=None)
             
             resultado = []
@@ -467,3 +483,34 @@ class SessaoService:
         """Formata a sessão para retorno"""
         sessao["id"] = str(sessao["_id"])
         return sessao
+
+    async def encaminhar_para_atendente(self, sessao_id: str, setor: str = "atendimento",
+                                        motivo: str = "contato manual") -> None:
+        """
+        Põe a conversa na fila humana direto, sem menu e sem bot.
+
+        É o destino de todo contato marcado como `manual`: ele não escolhe
+        opção nenhuma, só escreve e espera uma pessoa. Idempotente — o
+        cliente que manda cinco mensagens seguidas não cria cinco filas nem
+        reinicia o relógio da espera.
+        """
+        try:
+            filtro = {"_id": ObjectId(sessao_id)} if len(str(sessao_id)) == 24 else {"_id": sessao_id}
+        except Exception:  # noqa: BLE001
+            filtro = {"_id": sessao_id}
+        sessao = await db.db.sessoes.find_one(filtro)
+        if sessao and sessao.get("status") == "humano" and sessao.get("aguardando_desde"):
+            return
+
+        await self.atualizar_sessao(sessao_id, {
+            "status": "humano",
+            "setor_responsavel": setor,
+            "human_response_sent": False,
+            "aguardando_atendente": True,
+            "aguardando_desde": now_utc(),
+            "pasta": "entrada",
+            "atendido_por": "ninguem",
+            "motivo_fila": motivo,
+        })
+        logger.info("👤 Sessão %s encaminhada para a fila (%s / %s).", sessao_id, setor, motivo)
+

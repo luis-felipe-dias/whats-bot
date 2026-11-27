@@ -113,6 +113,25 @@ async def desativar(conhecimento_id: str, req: DecisaoRequest):
     return {"sucesso": True}
 
 
+@router.post("/base/{conhecimento_id}/reativar")
+async def reativar(conhecimento_id: str, req: DecisaoRequest):
+    """Volta a valer, com a validade reiniciada."""
+    await conhecimento.reativar(conhecimento_id, por=req.por)
+    return {"sucesso": True}
+
+
+@router.delete("/base/{conhecimento_id}")
+async def remover_da_base(conhecimento_id: str):
+    """
+    Apaga de vez — sem volta. Para "não vale por enquanto", use desativar,
+    que preserva quem aprovou e quando.
+    """
+    r = await conhecimento.remover(conhecimento_id)
+    if not r.get("ok"):
+        raise HTTPException(404, "Esse item já não está na base.")
+    return {"sucesso": True}
+
+
 @router.post("/revalidar")
 async def revalidar():
     """

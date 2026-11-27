@@ -254,6 +254,38 @@ async def desativar(conhecimento_id: str, por: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
+async def reativar(conhecimento_id: str, por: str) -> Dict[str, Any]:
+    """
+    Volta a valer. Existe porque desativar tem que ser barato: se tirar de
+    circulação for decisão sem volta, ninguém tira, e a base fica cheia de
+    resposta duvidosa que todo mundo tem medo de mexer.
+
+    A validade reinicia aqui: se o item passou meses fora, voltar com o
+    relógio velho faria ele vencer na semana seguinte.
+    """
+    await db.db.conhecimento.update_one(
+        {"_id": ObjectId(conhecimento_id)},
+        {"$set": {"ativo": True, "reativado_por": por, "reativado_em": now_utc(),
+                  "revalidar_em": now_utc_naive() + timedelta(days=VALIDADE_DIAS)},
+         "$unset": {"motivo_inativo": ""}},
+    )
+    await recarregar()
+    return {"ok": True}
+
+
+async def remover(conhecimento_id: str) -> Dict[str, Any]:
+    """
+    Apaga de vez. Diferente de desativar: não dá para voltar atrás.
+
+    Use para o que nunca deveria ter entrado — resposta errada, teste,
+    duplicata. Para "não vale mais por enquanto", desativar é melhor,
+    porque guarda o histórico de quem aprovou e por quê.
+    """
+    r = await db.db.conhecimento.delete_one({"_id": ObjectId(conhecimento_id)})
+    await recarregar()
+    return {"ok": bool(r.deleted_count)}
+
+
 async def vencidos() -> int:
     """
     Devolve à fila o que passou da validade.

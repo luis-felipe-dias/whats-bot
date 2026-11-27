@@ -33,6 +33,10 @@ from app.utils.helpers import now_utc
 
 logger = logging.getLogger(__name__)
 
+# Buscas no espelho por conversa. Alto de proposito: nao custa cota do
+# Olist. O teto existe so para ela nao entrar em laco procurando.
+MAX_BUSCAS = 6
+
 
 # ---------------------------------------------------------------------- #
 # Chaveamento
@@ -179,8 +183,24 @@ família voltar.
 - Fonte "espelho" em vez de "tempo_real": diga o valor e avise que confirma
   — ex.: "tá R$ 12,90 aqui, só confirmo certinho e já te falo".
 - Ferramenta falhou: NÃO adivinhe. `chamar_humano`.
-- Busca com muitos itens: pergunte marca, tamanho ou cor. Não liste tudo.
 - Preço é sempre o preço real, sem "de/por" inventado e sem urgência falsa.
+
+COMO OFERECER O QUE A BUSCA TROUXE
+`buscar_produto` devolve `opcoes` (já só o que TEM saldo), `a_partir_de`,
+`marcas` e `tem_mais`. A loja tem mais de 14 mil itens: a resposta boa é a
+da atendente de balcão, não a lista do sistema.
+- Ofereça NO MÁXIMO 3, da mais barata para a mais cara, e diga que há mais:
+  "Tem caderno da Tilibra a partir de R$ 12,90 — esse é de 96 folhas. Tenho
+   mais umas 40 opções, quer de brochura ou espiral?"
+- `a_partir_de` é a sua melhor frase quando o cliente pediu algo amplo.
+  Dá o preço de entrada sem prometer que todos custam isso.
+- `marcas` com mais de uma: pergunte a marca ou o tipo. Isso vale mais que
+  listar, porque o cliente escolhe por marca.
+- NUNCA ofereça item que não veio em `opcoes`. O que está em `esgotados`
+  existe no cadastro e não tem na loja — citar é prometer o que não há.
+- `opcoes` vazia com `esgotados` cheio: diga que no momento não tem, ofereça
+  procurar parecido, e chame a equipe se ele quiser encomendar.
+- Nunca despeje a lista inteira nem mande preço de tudo de uma vez.
 
 
 === 5. NUNCA AFIRME QUE A LOJA NÃO TEM ====================================
@@ -441,6 +461,7 @@ async def ia_responder(
         mensagens.append({"role": "user", "content": mensagem})
 
     consultas = 0
+    buscas = 0
     usou_ferramenta_de_preco = False
     passar_para_humano: Optional[str] = None
 
@@ -521,15 +542,25 @@ async def ia_responder(
                 passar_para_humano = args.get("motivo") or "Cliente pediu atendente"
                 resultado: Dict[str, Any] = {"ok": True, "transferido": True}
 
+            elif nome_f == "buscar_produto":
+                # BUSCAR NÃO GASTA COTA. Ela lê o espelho local, não o
+                # Olist. Contar busca junto com confirmação fazia a Peper
+                # gastar o teto procurando e ficar sem consulta justo na
+                # hora de confirmar o preço — e era isso que deixava a
+                # pesquisa pela metade.
+                buscas += 1
+                if buscas > MAX_BUSCAS:
+                    resultado = {"ok": False, "motivo": "muitas_buscas",
+                                 "instrucao": "Pare de procurar e pergunte ao "
+                                              "cliente a marca ou o tipo exato."}
+                else:
+                    resultado = await ia_catalogo.buscar_produto(args.get("termo", ""))
+
             elif consultas >= settings.ia_max_consultas_erp:
                 # Teto por conversa: protege a cota do Olist, que é
                 # compartilhada com o sync da reposição.
                 logger.info("Teto de consultas ao ERP atingido nesta conversa.")
                 resultado = {"ok": False, "motivo": "limite_de_consultas"}
-
-            elif nome_f == "buscar_produto":
-                consultas += 1
-                resultado = await ia_catalogo.buscar_produto(args.get("termo", ""))
 
             elif nome_f == "confirmar_preco_estoque":
                 consultas += 1
@@ -642,7 +673,13 @@ async def devolver_para_ia(sessao_id: str, motivo: str = "atendente devolveu") -
             "aguardando_atendente": False,
             "aguardando_desde": None,
             "human_response_sent": False,
-            "bot_suspenso_ate": None,
+            # A posse morre junto: devolver para a Peper e exatamente
+            # dizer que a conversa nao e mais de ninguem da equipe.
+            "posse_de": None,
+            "posse_expira_em": None,
+            "bot_suspenso_ate": None,   # campo antigo, zerado na migracao
+            "pasta": "entrada",
+            "atendido_por": "peper",
             "dados_contexto.devolvido_para_ia": motivo,
         })
         await FilaHumanaService().fechar_tickets_da_sessao(sessao_id, motivo="devolvido_ao_bot")
@@ -655,14 +692,22 @@ async def devolver_para_ia(sessao_id: str, motivo: str = "atendente devolveu") -
 
 async def devolucao_automatica_elegivel(sessao: Dict[str, Any]) -> bool:
     """
-    Verdadeiro quando o cliente foi para a fila, NINGUÉM respondeu, e já
-    passou IA_MINUTOS_RETOMADA.
+    Verdadeiro quando o cliente está na FILA, ninguém respondeu, e o prazo
+    acabou.
 
-    Só vale enquanto nenhum atendente respondeu: `aguardando_desde` é
-    limpo na primeira resposta humana. Se alguém já está no atendimento,
-    a IA não atropela — mesmo que demore.
+    A promessa da docstring antiga — "só vale enquanto nenhum atendente
+    respondeu" — não se cumpria: `cliente_enviou_mensagem` regravava
+    `aguardando_desde` a cada mensagem do cliente, então uma conversa já
+    atendida por gente voltava para a Peper quando o atendente demorava.
+    Corrigido em 25/11/2026 no `sessao_service`; aqui ficam as duas
+    travas que faltavam.
     """
     if not settings.ia_retomar_apos_minutos:
+        return False
+    # Conversa em posse de alguém não é devolvida, por mais que o prazo
+    # da fila tenha estourado. Posse é mais forte que fila.
+    from app.core.atendimento import posse_ativa
+    if posse_ativa(sessao):
         return False
     if not sessao.get("aguardando_atendente"):
         return False

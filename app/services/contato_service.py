@@ -1,5 +1,7 @@
 # app/services/contato_service.py
 from app.core.database import db
+from app.core.config import settings
+from app.core.atendimento import MODOS
 from datetime import datetime
 from app.utils.helpers import now_utc
 from bson import ObjectId
@@ -81,7 +83,14 @@ class ContatoService:
                     "data_criacao": now_utc(),
                     "data_atualizacao": now_utc(),
                     "ultima_interacao": now_utc(),
+                    # Modo de atendimento: permanente, do contato.
+                    # Nasce no padrao do .env (hoje "manual") porque na
+                    # duvida quem fala com o cliente e gente. Trocar e um
+                    # clique no painel, sem deploy.
+                    "atendimento": settings.contato_atendimento_padrao,
                     "tags": ["grupo"] if is_group else [],
+                    "etiquetas": [],
+                    "notas": [],
                     "observacoes": f"{'Grupo' if is_group else 'Contato'} - chat_lid: {chat_lid}, telefone: {telefone}"
                 }
                 result = await db.db.contatos.insert_one(contato_data)
@@ -153,3 +162,88 @@ class ContatoService:
         """Formata o contato para retorno"""
         contato["id"] = str(contato["_id"])
         return contato
+
+    async def definir_atendimento(self, contato_id: str, modo: str, por: str) -> dict:
+        """
+        Troca quem responde esse cliente: a Peper ou só gente.
+
+        Fica registrado quem trocou e quando. Sem isso, daqui a um mês
+        ninguém sabe por que um cliente parou de ser atendido pelo bot —
+        e alguém vai desfazer sem saber o motivo.
+        """
+        if modo not in MODOS:
+            raise ValueError(f"Modo inválido: {modo}. Use um de {MODOS}.")
+
+        if isinstance(contato_id, str):
+            contato_id = ObjectId(contato_id)
+
+        await db.db.contatos.update_one(
+            {"_id": contato_id},
+            {"$set": {
+                "atendimento": modo,
+                "atendimento_por": por,
+                "atendimento_em": now_utc(),
+                "data_atualizacao": now_utc(),
+            }},
+        )
+        logger.info("🔀 Atendimento de %s definido como %s por %s", contato_id, modo, por)
+        return {"ok": True, "atendimento": modo}
+
+    async def adicionar_nota(self, contato_id: str, texto: str, por: str) -> dict:
+        """Recado interno sobre o cliente. Nunca sai para o WhatsApp dele."""
+        texto = (texto or "").strip()
+        if not texto:
+            raise ValueError("Nota vazia.")
+
+        if isinstance(contato_id, str):
+            contato_id = ObjectId(contato_id)
+
+        nota = {"texto": texto, "por": por, "em": now_utc()}
+        await db.db.contatos.update_one(
+            {"_id": contato_id},
+            {"$push": {"notas": nota}, "$set": {"data_atualizacao": now_utc()}},
+        )
+        return {"ok": True}
+
+    async def migrar_lista_branca(self) -> dict:
+        """
+        Roda uma vez, na subida: todo telefone de IA_NUMEROS passa a ter
+        `atendimento: "peper"` gravado no contato, e o resto ganha o padrão.
+
+        Depois disso o `.env` deixa de mandar em quem a Peper atende — que
+        era o ponto. A função é idempotente: só escreve em quem ainda não
+        tem o campo.
+        """
+        from app.core.atendimento import PEPER, _so_digitos
+
+        brutos = [n.strip() for n in (settings.ia_numeros or "").split(",") if n.strip()]
+        telefones = {_so_digitos(n) for n in brutos}
+
+        # Inclui a variante com/sem o 9º dígito: o mesmo cliente pode estar
+        # salvo das duas formas, e migrar só uma deixaria a outra manual.
+        variantes = set()
+        for t in telefones:
+            v = self._variante_telefone_br(t)
+            if v:
+                variantes.add(v)
+        telefones |= variantes
+
+        promovidos = 0
+        if telefones:
+            r = await db.db.contatos.update_many(
+                {"telefone": {"$in": list(telefones)}, "atendimento": {"$exists": False}},
+                {"$set": {"atendimento": PEPER, "atendimento_por": "migração IA_NUMEROS",
+                          "atendimento_em": now_utc()}},
+            )
+            promovidos = r.modified_count
+
+        r = await db.db.contatos.update_many(
+            {"atendimento": {"$exists": False}},
+            {"$set": {"atendimento": settings.contato_atendimento_padrao}},
+        )
+
+        if promovidos or r.modified_count:
+            logger.info("🔀 Migração de atendimento: %d para peper, %d para o padrão (%s).",
+                        promovidos, r.modified_count, settings.contato_atendimento_padrao)
+        return {"peper": promovidos, "padrao": r.modified_count}
+
