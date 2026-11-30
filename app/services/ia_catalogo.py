@@ -195,6 +195,7 @@ TERMOS_SERVICO = {
 }
 
 MAX_CANDIDATOS = 500  # teto que o espelho aceita numa chamada (medido 27/11)
+MAX_PAGINAS = 5       # 2.500 itens. Varrer tudo custou 1,5s medido em 27/11
 MAX_OPCOES = 5        # quanto a IA vê. Mais que isso vira lista despejada.
 MAX_MARCAS = 4
 MAX_FACETAS = 5       # quantas opções de tipo/cor a Peper oferece por vez
@@ -203,6 +204,24 @@ MAX_FACETAS = 5       # quantas opções de tipo/cor a Peper oferece por vez
 # Medido no catálogo real: "caneta" -> 675 com saldo. Nenhuma atendente
 # lê 675 nomes; ela pergunta "de escrever ou de colorir? qual cor?".
 LIMIAR_PERGUNTA = 12
+MAX_EIXOS = 3         # quantos eixos cabem numa pergunta só, sem virar formulário
+COBERTURA_MINIMA = 0.30  # fração do resultado que o eixo precisa classificar
+
+# Abaixo disso é erro de cadastro, não preço. Medido em 27/11: entre os
+# brinquedos com saldo, 4 itens estavam a R$ 0,01 — carro-robô, guindaste
+# de controle remoto, piano infantil. Bastava um deles para a Peper
+# anunciar "brinquedo a partir de R$ 0,01". A bolinha de gude a R$ 0,25,
+# que é preço de verdade, fica de fora do corte de propósito.
+PRECO_MINIMO_PLAUSIVEL = 0.10
+
+# O cadastro de brinquedos NÃO tem faixa etária: medido em 27/11/2026, de
+# 379 brinquedos com saldo apenas 2 trazem idade no nome, e os dois são
+# falso positivo ("BARBIE 80 ANOS", "ANIVERSÁRIO 50 ANOS"). Então idade
+# aqui não filtra campo nenhum — é pergunta de CONTEXTO, para a Peper
+# escolher entre as categorias que vieram. Impreciso de propósito; o
+# certo é ganhar o campo no Olist.
+FAIXAS_ETARIAS = ["até 3 anos", "4 a 6 anos", "7 a 10 anos", "acima de 10"]
+RAIZES_COM_IDADE = ("BRINQUEDO", "JOGO")
 
 
 def _marca(descricao: str) -> str:
@@ -265,22 +284,36 @@ def _tipo(categoria: str) -> str:
     return categoria.split(">>")[-1].strip()
 
 
-def _e_acessorio(produto: Dict[str, Any], termo_normalizado: str) -> bool:
+def _e_acessorio(produto: Dict[str, Any], termo: str) -> bool:
     """
     Verdadeiro quando o item só contém a palavra pedida por acidente.
 
-    Dois sinais, ambos necessários para evitar falso positivo: o nome
-    começa com palavra de acessório E a categoria não é a do produto
-    pedido. Assim "ESTOJO ESCOLAR" sai de uma busca por caneta, mas
-    continua aparecendo em uma busca por estojo.
+    A regra é deliberadamente burra, e isso é a virtude: o item é
+    acessório quando o nome dele começa por uma palavra de acessório que
+    o CLIENTE NÃO PEDIU.
+
+        pediu "caneta"      + "PORTA CANETA ..."  -> acessório (não pediu porta)
+        pediu "porta caneta"+ "PORTA CANETA ..."  -> é o alvo
+        pediu "mochila"     + "ESTOJO KIT ..."    -> acessório
+        pediu "estojo"      + "ESTOJO KIT ..."    -> é o alvo
+
+    A primeira versão (27/11, manhã) decidia pela categoria: acessório
+    era o que tinha nome de acessório e categoria que não citava o termo.
+    Quebrou duas vezes nos dados reais, porque a taxonomia não usa as
+    palavras do cliente — "Mochilas e Estojos >> Estojos" fazia um estojo
+    passar por mochila, e "Organizadores de Mesa" fazia o porta-caneta
+    sumir de uma busca por porta-caneta. O nome do produto e o pedido do
+    cliente estão na mesma língua; a árvore de categorias, não.
     """
     nome = (produto.get("descricao") or "").upper()
-    if not any(nome.startswith(a) or f" {a}" in nome[:28] for a in ACESSORIOS):
-        return False
-    alvo = _normalizar(termo_normalizado).split()
-    categoria = _normalizar(produto.get("categoria") or "")
-    # Se a categoria confirma o produto pedido, não é acessório.
-    return not any(t in categoria for t in alvo if len(t) > 3)
+    pedido = _normalizar(termo)
+    for palavra in ACESSORIOS:
+        if not (nome.startswith(palavra) or f" {palavra}" in nome[:28]):
+            continue
+        if _normalizar(palavra).strip() in pedido:
+            return False  # o cliente pediu justamente isso
+        return True
+    return False
 
 
 def _facetar(itens: List[Dict[str, Any]], chave) -> List[Dict[str, Any]]:
@@ -298,6 +331,26 @@ def _facetar(itens: List[Dict[str, Any]], chave) -> List[Dict[str, Any]]:
 
 def _e_servico(termo_normalizado: str) -> bool:
     return any(t in termo_normalizado for t in TERMOS_SERVICO)
+
+
+def _raiz(categoria: str) -> str:
+    """Primeiro nível da árvore: PAPELARIA, BRINQUEDOS, ..."""
+    return (categoria or "").split(">>")[0].strip().upper()
+
+
+def _pede_idade(itens: List[Dict[str, Any]], termo_normalizado: str) -> bool:
+    """
+    Brinquedo se escolhe pela idade da criança antes de qualquer outra
+    coisa — é a primeira pergunta que a vendedora faz no balcão. Só vale
+    perguntar quando a maioria do resultado é brinquedo e o cliente ainda
+    não disse a idade.
+    """
+    if any(t in termo_normalizado for t in ("ano", "anos", "mes", "meses", "idade")):
+        return False
+    if not itens:
+        return False
+    brinquedos = sum(1 for p in itens if _raiz(p.get("categoria") or "") in RAIZES_COM_IDADE)
+    return brinquedos >= len(itens) / 2
 
 
 def _ja_pedido(termo_normalizado: str, valores: List[str]) -> bool:
@@ -324,30 +377,45 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
                       ->  qual cor?    azul 64 / vermelha 35 / preta 34
                       ->  3 opções com preço
 
-    A IA recebe `pergunte`: o eixo que mais estreita o resultado AGORA,
-    já descontado o que o cliente disse. Quem pediu "caneta azul" não
-    ouve "qual cor?" — ouve "esferográfica ou gel?".
+    A IA recebe `perguntar`: TODOS os eixos que ainda estreitam, para caber
+    numa pergunta só, já descontado o que o cliente disse. Quem pediu
+    "caneta azul" não ouve "qual cor?" — ouve "esferográfica, gel ou ponta
+    fina? e tem marca preferida?". Em brinquedo o primeiro eixo é a idade.
 
     FORA DE ESTOQUE NÃO É OPÇÃO. Produto com saldo zero não entra em
     `opcoes`. Se nenhum tiver saldo, vai para `esgotados`, separado e
     rotulado, para a IA dizer "esse acabou" em vez de oferecer.
     """
     for tentativa, termo_usado in enumerate(_variacoes(termo), start=1):
-        dados = await _get(
-            "/estoque/produtos/buscar",
-            {"termo": termo_usado, "limite": MAX_CANDIDATOS},
-        )
-        if dados is None:
-            return {"ok": False, "motivo": "catalogo_indisponivel", "opcoes": []}
+        # Varre o resultado inteiro, não a primeira fatia.
+        #
+        # O espelho devolve na ordem do arquivo, não por relevância. Em
+        # 27/11 "mochila" deu 2.256 resultados e as 500 primeiras eram
+        # quase todas estojo e kit: as 976 mochilas de verdade estavam
+        # depois da fatia e a Peper respondia que só tinha lancheira.
+        # Paginar tudo custou 1,5s — é busca local, não API do Olist.
+        dados = None
+        achados: List[Dict[str, Any]] = []
+        for pagina in range(1, MAX_PAGINAS + 1):
+            lote = await _get(
+                "/estoque/produtos/buscar",
+                {"termo": termo_usado, "limite": MAX_CANDIDATOS, "pagina": pagina},
+            )
+            if lote is None:
+                if dados is None:
+                    return {"ok": False, "motivo": "catalogo_indisponivel", "opcoes": []}
+                break
+            dados = dados or lote
+            produtos = lote.get("produtos") or {}
+            # O filtro de situação roda sobre o produto CRU: `_resumir` é
+            # usado também na confirmação de preço, e campo de controle
+            # não pode vazar para o prompt.
+            achados += [
+                _resumir(codigo, p) for codigo, p in produtos.items() if _ativo(p)
+            ]
+            if len(produtos) < MAX_CANDIDATOS:
+                break
 
-        # O filtro de situação roda sobre o produto CRU: `_resumir` é
-        # usado também na confirmação de preço, e campo de controle não
-        # pode vazar para o prompt.
-        achados = [
-            _resumir(codigo, p)
-            for codigo, p in (dados.get("produtos") or {}).items()
-            if _ativo(p)
-        ]
         if not achados:
             continue
 
@@ -364,9 +432,18 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
         vendaveis = achados if servico else [p for p in achados if (p.get("saldo") or 0) > 0]
         esgotados = [] if servico else [p for p in achados if (p.get("saldo") or 0) <= 0]
 
-        # Preço zero é cadastro incompleto, não promoção: não se oferece.
-        com_preco = [p for p in vendaveis if (p.get("preco") or 0) > 0]
+        # Preço zero ou de um centavo é cadastro incompleto, não promoção.
+        com_preco = [
+            p for p in vendaveis if (p.get("preco") or 0) >= PRECO_MINIMO_PLAUSIVEL
+        ]
         com_preco.sort(key=lambda p: p["preco"])
+        # Guardados à parte: não se oferece, mas o painel precisa saber
+        # que existem para alguém corrigir o cadastro.
+        preco_suspeito = [
+            {"codigo": p["codigo"], "descricao": p["descricao"], "preco": p.get("preco")}
+            for p in vendaveis
+            if 0 < (p.get("preco") or 0) < PRECO_MINIMO_PLAUSIVEL
+        ]
 
         total = dados.get("total_encontrados", len(achados))
 
@@ -394,25 +471,57 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
         cores = _facetar(com_preco, lambda p: _cor(p.get("descricao") or ""))
         marcas = _facetar(com_preco, lambda p: _marca(p.get("descricao") or ""))
 
-        # Eixo a perguntar: o que divide o resultado em mais de um grupo e
-        # que o cliente AINDA NÃO disse. Ordem de utilidade real no balcão.
-        pergunte = None
+        # Eixos a perguntar: TODOS os que ainda estreitam, numa pergunta só.
+        #
+        # Por que vários de uma vez (27/11/2026): no WhatsApp cada ida e
+        # volta custa minutos e o cliente some no meio. Perguntar "qual
+        # tipo?", esperar, "qual cor?", esperar, "qual marca?" são três
+        # rodadas para chegar onde a vendedora chega em uma: "é de escrever
+        # ou de colorir? tem cor ou marca preferida?". O cliente responde o
+        # que quiser — cada eixo que ele responder já corta o resultado.
+        perguntar: List[Dict[str, Any]] = []
         if len(com_preco) > LIMIAR_PERGUNTA:
-            for eixo, grupos in (("tipo", tipos), ("cor", cores), ("marca", marcas)):
-                valores = [g["valor"] for g in grupos[:MAX_FACETAS]]
-                if len(grupos) > 1 and not _ja_pedido(termo_norm, valores):
-                    pergunte = {"eixo": eixo, "opcoes": valores}
+            candidatos = []
+            # Idade vem primeiro quando é brinquedo: é a pergunta que a
+            # vendedora faz antes de qualquer outra. NÃO filtra campo (o
+            # cadastro não tem), serve para a IA escolher a categoria.
+            if _pede_idade(com_preco, termo_norm):
+                candidatos.append(("idade", [{"valor": f} for f in FAIXAS_ETARIAS]))
+            candidatos += [("tipo", tipos), ("cor", cores), ("marca", marcas)]
+
+            for eixo, grupos in candidatos:
+                if len(perguntar) >= MAX_EIXOS:
                     break
+                valores = [g["valor"] for g in grupos[:MAX_FACETAS]]
+                # Cobertura: o eixo só serve se descrever boa parte do
+                # resultado. "Cor" classifica 60% das canetas e vale a
+                # pergunta; nos brinquedos classifica quase nada (o
+                # cadastro não diz a cor de um boneco), e perguntar a cor
+                # de um brinquedo esconderia o resto do catálogo.
+                classificados = sum(g["qtd"] for g in grupos)
+                if eixo != "idade" and classificados < len(com_preco) * COBERTURA_MINIMA:
+                    continue
+                if len(grupos) > 1 and not _ja_pedido(termo_norm, valores):
+                    perguntar.append({
+                        "eixo": eixo,
+                        "opcoes": valores,
+                        # Quanto esse eixo ainda deixa de fora: ajuda a IA a
+                        # saber se vale insistir ou já pode listar.
+                        "grupos": len(grupos),
+                        "filtra": eixo != "idade",
+                    })
 
         opcoes = com_preco[:limite]
 
-        if pergunte:
+        if perguntar:
             menor = f"{com_preco[0]['preco']:.2f}".replace(".", ",")
+            eixos = " + ".join(e["eixo"] for e in perguntar)
             instrucao = (
                 f"São {len(com_preco)} opções com saldo — NÃO liste. Diga 'a partir "
-                f"de R$ {menor}' e faça UMA pergunta usando `pergunte.opcoes`, no "
-                f"máximo 3 delas, em linguagem de cliente. Só liste produto depois "
-                f"que ele responder. Nunca fale um valor sem confirmar com "
+                f"de R$ {menor}' e faça UMA MENSAGEM só, juntando os eixos "
+                f"{eixos} de `perguntar`, no máximo 3 exemplos por eixo, em "
+                f"linguagem de cliente. O cliente responde o que quiser; com o que "
+                f"vier, busque de novo. Nunca fale um valor sem confirmar com "
                 f"confirmar_preco_estoque."
             )
         else:
@@ -435,7 +544,8 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
             "tipos": tipos[:MAX_FACETAS],
             "cores": cores[:MAX_FACETAS],
             "marcas": marcas[:MAX_MARCAS],
-            "pergunte": pergunte,
+            "perguntar": perguntar,
+            "preco_suspeito": preco_suspeito[:5],
             "opcoes": opcoes,
             "tem_mais": len(com_preco) > len(opcoes),
             "instrucao": instrucao,
