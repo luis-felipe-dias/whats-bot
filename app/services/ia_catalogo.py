@@ -515,13 +515,26 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
 
         if perguntar:
             menor = f"{com_preco[0]['preco']:.2f}".replace(".", ",")
-            eixos = " + ".join(e["eixo"] for e in perguntar)
+            primeiro = perguntar[0]
+            segundo = perguntar[1]["eixo"] if len(perguntar) > 1 else ""
+            exemplos = ", ".join(primeiro["opcoes"][:3])
+            convite = (
+                f"(3) {segundo} como CONVITE AFIRMATIVO, sem '?' — por exemplo "
+                f"'se já tiver {segundo} preferida, me fala junto que eu separo'. "
+                if segundo else ""
+            )
             instrucao = (
-                f"São {len(com_preco)} opções com saldo — NÃO liste. Diga 'a partir "
-                f"de R$ {menor}' e faça UMA MENSAGEM só, juntando os eixos "
-                f"{eixos} de `perguntar`, no máximo 3 exemplos por eixo, em "
-                f"linguagem de cliente. O cliente responde o que quiser; com o que "
-                f"vier, busque de novo. Nunca fale um valor sem confirmar com "
+                f"São {len(com_preco)} opções com saldo — NÃO liste. "
+                f"UM ponto de interrogação na mensagem, nunca dois: com duas "
+                f"perguntas o cliente responde só a última e o filtro mais forte "
+                f"se perde. Monte assim: "
+                f"(1) a linha de valor, 'a partir de R$ {menor}'; "
+                f"(2) UMA pergunta sobre {primeiro['eixo']}, oferecendo "
+                f"{exemplos} — traduzido para a fala do cliente, nunca o nome do "
+                f"cadastro; "
+                f"{convite}"
+                f"Feche com a saída fácil ('se tanto faz, te mando as 3 que mais "
+                f"saem'). Nunca fale um valor sem confirmar com "
                 f"confirmar_preco_estoque."
             )
         else:
