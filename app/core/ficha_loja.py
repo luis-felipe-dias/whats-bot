@@ -53,8 +53,18 @@ FICHA_PADRAO: Dict[str, Any] = {
 
     # CONFIRMADO pelo Pablo em 13/11/2026.
     "pagamento": "dinheiro, Pix e cartão de débito e crédito",
-    "entrega": ("em Manhuaçu, por motoboy terceirizado; para outras cidades, "
-                "por transportadoras parceiras"),
+    # 30/11/2026 — este texto some de propósito.
+    #
+    # Ele dizia "em Manhuaçu, por motoboy terceirizado; para outras cidades,
+    # por transportadoras parceiras". Virou a resposta padrão da Peper para
+    # "vocês fazem entrega?", palavra por palavra, SEM nenhum valor — porque
+    # aparecia no prompt antes do bloco de frete e ela parava no primeiro
+    # texto que encontrava.
+    #
+    # Dois textos sobre o mesmo assunto no mesmo prompt é um deles sendo
+    # ignorado, e não dá para escolher qual. Agora existe um só: o bloco de
+    # `app/core/frete.py`, que tem a tabela, os valores e a ferramenta.
+    "entrega": None,
 
     # None = a Peper NÃO fala disso e chama a equipe quando perguntarem.
     #
@@ -124,9 +134,18 @@ def _linhas(ficha: Dict[str, Any]) -> str:
     return "\n".join(partes)
 
 
+# Campos cobertos por OUTRO bloco do prompt. Não estão na ficha, mas ela
+# sabe responder — listá-los como lacuna faria a Peper chamar a equipe para
+# uma pergunta que ela responde sozinha.
+COBERTOS_EM_OUTRO_LUGAR = {"entrega"}
+
+
 def _lacunas(ficha: Dict[str, Any]) -> str:
     """O que ela NÃO sabe, dito com todas as letras no prompt."""
-    faltando = [ROTULOS[c] for c in ROTULOS if not ficha.get(c)]
+    faltando = [
+        ROTULOS[c] for c in ROTULOS
+        if not ficha.get(c) and c not in COBERTOS_EM_OUTRO_LUGAR
+    ]
     if not faltando:
         return ""
     return (

@@ -58,6 +58,7 @@ class OpenAIClient:
         self,
         mensagens: List[Dict[str, Any]],
         ferramentas: Optional[List[Dict[str, Any]]] = None,
+        modelo: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Devolve a mensagem crua do modelo (dict com 'content' e/ou
@@ -70,8 +71,11 @@ class OpenAIClient:
             logger.error("OPENAI_API_KEY não definida — faixa IA não responde.")
             return {}
 
+        # `modelo` permite ao handler escalar para um modelo melhor numa
+        # rodada específica, sem trocar o padrão da casa. Ver
+        # `_PRECISA_PENSAR_MELHOR` em ia_handler.py.
         corpo: Dict[str, Any] = {
-            "model": self.modelo,
+            "model": modelo or self.modelo,
             "messages": mensagens,
             "temperature": settings.openai_temperature,
             # Teto por resposta. Atendimento de papelaria é curto; sem teto

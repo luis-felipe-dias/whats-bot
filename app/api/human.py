@@ -484,7 +484,18 @@ async def cancelar_atendimento(session_id: str):
         
         await sessao_service.cancelar_atendimento_humano(session_id, menu_anterior)
         
-        mensagem_confirmacao = "✅ O atendente encerrou o atendimento humano. 💙\n\nVocê está de volta ao atendimento automático com a Peper.\n\nComo posso ajudar você hoje?"
+        # 30/11/2026 — reescrito no tom da marca.
+        #
+        # Dizia "O atendente encerrou o atendimento humano. Você está de
+        # volta ao atendimento automático com a Peper. Como posso ajudar
+        # você hoje?" — três problemas: "atendimento humano/automático" é
+        # vocabulário de sistema, não de loja; o ✅ não está na lista de
+        # emojis da marca; e "como posso ajudar" é justamente a frase que
+        # o documento de tom de voz proíbe na recepção.
+        mensagem_confirmacao = (
+            "Voltei pra cá com você 💙 Se precisar de mais alguma coisa, "
+            "é só me falar — e quando quiser, chamo alguém da equipe de novo."
+        )
         
         telefone_destino = None
         if sessao.get("is_group"):

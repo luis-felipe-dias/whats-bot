@@ -43,7 +43,19 @@ class Settings(BaseSettings):
     ia_canal: str = "meta"
     # Teto de consultas ao ERP por conversa. A cota do Olist é POR CONTA
     # e é dividida com o sync de reposição da Daiane.
-    ia_max_consultas_erp: int = 3
+    # Teto de CONFIRMAÇÕES de preço por conversa (buscar não entra: é
+    # espelho local). Era 3, subiu para 8 em 30/11/2026.
+    #
+    # A conta: uma conversa real pede dois ou três produtos, e cada um
+    # custa uma confirmação — "mochila + estojo + lancheira" já são 3, e
+    # com uma troca de ideia pelo caminho passa disso. Com teto 3 a Peper
+    # ficava sem cota no meio do atendimento.
+    #
+    # O limite do Olist é por conta (54/min na filial, dividido com o sync
+    # da reposição). No pico da loja, ~100 conversas/hora usando 8 cada dá
+    # ~13 chamadas/min — cabe com folga. Se um dia apertar, o que se baixa
+    # é este número, não o da busca.
+    ia_max_consultas_erp: int = 8
     # Minutos que o cliente pode ficar na FILA sem nenhum atendente
     # responder antes de a Peper reassumir. 0 desliga.
     # Este prazo NAO e reposto quando o cliente manda outra mensagem: ele
@@ -71,7 +83,15 @@ class Settings(BaseSettings):
 
     # OpenAI
     openai_api_key: str = ""
+    # Modelo do dia a dia: barato, dá conta de horário, endereço e
+    # pergunta simples de produto.
     openai_model: str = "gpt-4o-mini"
+
+    # Modelo para quando a conversa pede mais: áudio transcrito, ou quando
+    # o modelo pequeno quis transferir sem nem ter buscado. Sobe UMA vez
+    # por conversa — ver `_escalar` em ia_handler.py. Vazio desliga o
+    # escalonamento e tudo roda no modelo padrão.
+    openai_model_avancado: str = "gpt-4o"
     openai_model_audio: str = "whisper-1"
     openai_model_embedding: str = "text-embedding-3-small"
     # 0.4, não 0.6. Atendimento não é escrita criativa: a Peper precisa

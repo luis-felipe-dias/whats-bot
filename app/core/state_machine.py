@@ -29,12 +29,12 @@ class StateMachine:
             # Se estiver em um submenu, volta para o menu principal
             if estado_atual in ["promocoes", "servicos", "atendimento", "informacoes", "trabalhe"]:
                 return "menu_principal", {
-                    "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             # Se estiver no menu principal, mantém
             return "menu_principal", {
-                "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                 "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
             }
         
@@ -51,7 +51,7 @@ class StateMachine:
         eh_inicio_de_conversa = sessao.get("_recem_criada", False) and estado_atual == "menu_principal"
         if eh_inicio_de_conversa or msg_clean in ["olá", "ola", "oi", "bomdia", "boatarde", "boanoite", "tudobem", "inicio", "menu", "start"]:
             return "menu_principal", {
-                "texto": "Oi! Eu sou a Peper, assistente virtual da Yup 💙\n\nSabe aquele \"Yuuup!\" que uma criança diz quando encontra algo que a encanta? ✨ Foi essa alegria espontânea que inspirou o nome da nossa loja.\n\nQueremos que cada visita à Yup desperte esse mesmo sentimento: descobrir, criar, aprender e se divertir!\n\nAgora me conte: como posso ajudar você hoje? 😊",
+                "texto": "Oi! Sou a Peper, a assistente virtual da Yup 💙\n\nO nome da loja veio daquele \"Yuuup!\" que criança solta quando acha algo que encanta — é essa alegria que a gente quer em cada visita.\n\nMe conta o que você tá procurando ⭐",
                 "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
             }
         
@@ -111,7 +111,7 @@ class StateMachine:
                 }
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -132,7 +132,7 @@ class StateMachine:
                 return self._atendente("PLASTIFICAÇÃO", "plastificacao", "tecnico")
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -157,7 +157,7 @@ class StateMachine:
                 return self._atendente("SUGESTÃO", "sugestoes", "qualidade")
             elif msg_clean in ["voltar", "◀️ voltar", "6"]:
                 return "menu_principal", {
-                    "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -187,7 +187,7 @@ class StateMachine:
                 }
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -209,7 +209,7 @@ class StateMachine:
                 return self._atendente("ENVIO DE CURRÍCULO", "curriculo", "rh")
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙",
+                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -229,7 +229,7 @@ class StateMachine:
         # DEFAULT
         # ============================================
         return "menu_principal", {
-            "texto": "✨ *PEPER* - Assistente Virtual\n\nComo posso ajudar você hoje? 💙\n\n1️⃣ PROMOÇÕES\n2️⃣ SERVIÇOS\n3️⃣ ATENDIMENTO\n4️⃣ INFORMAÇÕES\n5️⃣ TRABALHE CONOSCO",
+            "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.\n\n1️⃣ PROMOÇÕES\n2️⃣ SERVIÇOS\n3️⃣ ATENDIMENTO\n4️⃣ INFORMAÇÕES\n5️⃣ TRABALHE CONOSCO",
             "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
         }
     
