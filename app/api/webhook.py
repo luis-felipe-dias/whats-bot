@@ -308,6 +308,33 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
         
         # Processar mensagem do cliente (não grupo)
         if not from_me and not is_group:
+            # CARIMBO DA JANELA DE 24h DA META — antes de qualquer roteamento.
+            #
+            # 02/12/2026: estava dentro de `cliente_enviou_mensagem`, que o
+            # comentário de lá chamava de "o ponto por onde passa TODA
+            # mensagem de cliente". Era verdade até o roteamento ganhar os
+            # caminhos 3, 4 e 5 (Peper, contato manual, menu). Nenhum deles
+            # chama aquela função — então, em toda conversa atendida pela
+            # Peper, o carimbo ficava congelado na última vez que um
+            # ATENDENTE tinha falado com o cliente.
+            #
+            # O efeito aparecia no pior momento: a Peper transferia uma
+            # conversa quente, o atendente abria o painel e lia "passou de
+            # 24h desde a última mensagem do cliente", com a mensagem dele
+            # dois minutos acima na tela. O campo de texto ficava
+            # bloqueado e a conversa morria ali.
+            #
+            # Aqui em cima não tem como escapar: toda mensagem de cliente,
+            # dos dois canais, passa por esta linha antes de qualquer
+            # decisão de quem responde.
+            try:
+                from app.core import janela
+                await sessao_service.atualizar_sessao(
+                    sessao["id"], janela.registrar_entrada()
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Não consegui carimbar a janela de 24h: %s", e)
+
             # CANCELAR
             if mensagem.upper() == "CANCELAR" or mensagem == "❌ CANCELAR":
                 await sessao_service.cancelar_atendimento_humano(sessao["id"])

@@ -80,8 +80,12 @@ PADRAO: List[Dict[str, Any]] = [
      "motivo": "POP 01/12/2026: mesma frase, outra forma"},
     {"termo": "como podemos ajudar", "acao": "bloquear",
      "motivo": "POP 01/12/2026: mesma frase, outra forma"},
-    {"termo": "posso ajudar", "acao": "bloquear",
-     "motivo": "POP 01/12/2026: mesma frase, outra forma"},
+    # "posso ajudar" SOZINHO saiu em 02/12/2026: casava em construções
+    # legítimas ("se eu posso ajudar em mais alguma coisa") e, como
+    # bloquear manda a conversa para a fila, virou transferência por
+    # escolha de palavra. O log registrou "Filtro de palavras: posso
+    # ajudar" como motivo de passar um cliente para a equipe. Ficam
+    # apenas as formas completas, que são a frase que o POP proíbe.
     {"termo": "que alegria", "acao": "bloquear",
      "motivo": "POP 01/12/2026: soa forçada"},
     {"termo": "assistente virtual", "acao": "bloquear",
@@ -96,6 +100,16 @@ PADRAO: List[Dict[str, Any]] = [
      "motivo": "nome da loja invertido"},
     {"termo": "últimas peças", "acao": "bloquear", "motivo": "urgência inventada"},
     {"termo": "só hoje", "acao": "bloquear", "motivo": "urgência inventada"},
+
+    # ── Muletas de encerramento (teste de 02/12/2026) ──
+    # "avisar", não "bloquear": a frase não é mentira nem quebra regra, só
+    # mata a conversa. Bloquear mandaria para a fila uma resposta correta.
+    # Registrado, dá para medir se o reforço no prompt funcionou.
+    {"termo": "é só falar", "acao": "avisar", "motivo": "muleta: não é próximo passo"},
+    {"termo": "é só avisar", "acao": "avisar", "motivo": "muleta: não é próximo passo"},
+    {"termo": "é só chamar", "acao": "avisar", "motivo": "muleta: não é próximo passo"},
+    {"termo": "estou aqui", "acao": "avisar", "motivo": "muleta: não é próximo passo"},
+    {"termo": "qualquer dúvida", "acao": "avisar", "motivo": "muleta: não é próximo passo"},
 
     # ── Pagamento fora do canal oficial (Manual de Cultura) ──
     {"termo": "pix de conta pessoal", "acao": "bloquear", "motivo": "só canal oficial"},

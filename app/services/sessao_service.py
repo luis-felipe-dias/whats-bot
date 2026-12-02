@@ -221,23 +221,10 @@ class SessaoService:
                 logger.error(f"❌ Sessão não encontrada: {sessao_id}")
                 return
 
-            # Carimbo da janela de 24h da Meta (27/11/2026).
-            #
-            # Gravado aqui, e não no webhook da Meta, porque este é o
-            # ponto por onde passa TODA mensagem de cliente, dos dois
-            # canais. Guardar nos dois lugares daria duas verdades e, mais
-            # cedo ou mais tarde, elas divergiriam.
-            #
-            # Fica fora do if de status de propósito: a janela conta do
-            # momento em que o cliente falou, não importa quem estava
-            # atendendo nem em que estado a conversa estava.
-            try:
-                from app.core import janela
-                await db.db.sessoes.update_one(
-                    {"_id": sessao["_id"]}, {"$set": janela.registrar_entrada()}
-                )
-            except Exception as e:  # noqa: BLE001
-                logger.warning("Não consegui carimbar a janela de 24h: %s", e)
+            # O carimbo da janela de 24h NÃO mora mais aqui: mudou para o
+            # webhook, antes do roteamento (02/12/2026). Esta função só é
+            # chamada em dois dos cinco caminhos, então o carimbo nunca
+            # acontecia nas conversas da Peper.
 
             status = sessao.get("status")
             human_response_sent = sessao.get("human_response_sent", False)

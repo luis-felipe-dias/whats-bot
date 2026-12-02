@@ -10,8 +10,30 @@ logger = logging.getLogger(__name__)
 class FilaHumanaService:
     
     async def criar_ticket(self, sessao_id: str, contato_id: str, tipo: str):
-        """Cria um ticket na fila humana"""
+        """
+        Cria um ticket na fila humana — no máximo UM aberto por sessão.
+
+        02/12/2026: a sessão de teste do Luís tinha NOVE tickets. Cada
+        `chamar_humano` criava mais um, e a conversa foi transferida nove
+        vezes ao longo de dois dias. Para o atendente, a fila do painel
+        mostra nove pessoas esperando onde há uma — e a de verdade fica
+        enterrada no meio das cópias.
+
+        `encaminhar_para_atendente` já era idempotente; esta função não
+        era, e é por ela que passa toda transferência da Peper.
+        """
         try:
+            existente = await db.db.fila_humana.find_one({
+                "sessao_id": sessao_id,
+                "status": {"$in": ["pendente", "em_atendimento"]},
+            })
+            if existente:
+                logger.info(
+                    "Ticket pendente já existe para a sessão %s — não duplico.",
+                    sessao_id,
+                )
+                return existente["_id"]
+
             ticket = {
                 "sessao_id": sessao_id,
                 "contato_id": contato_id,

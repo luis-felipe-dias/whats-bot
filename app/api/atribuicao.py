@@ -123,12 +123,26 @@ async def pegar(sessao_id: str, req: AcaoAtendente):
 
 @router.post("/sessoes/{sessao_id}/soltar")
 async def soltar(sessao_id: str, req: AcaoAtendente):
-    """Devolve para a fila, sem dono e sem posse."""
+    """
+    Devolve para a fila, sem dono e sem posse.
+
+    `status: "humano"` entra junto (02/12/2026). Soltar marcava
+    `aguardando_atendente: True` e deixava o `status` como estava — então
+    uma conversa solta a partir de `status: "ativa"` ficava nos dois
+    mundos: esperando gente na fila do painel E aberta para a Peper, que
+    é o único campo que o webhook consulta. O cliente recebia "já estou
+    chamando a equipe" e, na mensagem seguinte, a Peper respondendo como
+    se nada tivesse acontecido.
+
+    Quem está na fila não é da Peper. Os dois campos dizem a mesma coisa
+    ou um deles está mentindo.
+    """
     r = await db.db.sessoes.update_one(
         {"_id": _oid(sessao_id)},
         {"$set": {
             "atendente_id": None,
             **CAMPOS_SEM_POSSE,
+            "status": "humano",
             "aguardando_atendente": True,
             "aguardando_desde": now_utc(),
             "atendido_por": "ninguem",

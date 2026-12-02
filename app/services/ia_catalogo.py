@@ -27,6 +27,7 @@ a cota de todas.
 """
 
 import logging
+import re
 from typing import Any, Dict, List
 
 import httpx
@@ -134,6 +135,41 @@ def _normalizar(texto: str) -> str:
         c for c in unicodedata.normalize("NFD", texto or "")
         if unicodedata.category(c) != "Mn"
     ).lower().strip()
+
+
+def _relevancia(produto: Dict[str, Any], termo: str) -> int:
+    """
+    Quanto este produto É o que o cliente pediu — 0 é o melhor.
+
+    POR QUE EXISTE (02/12/2026)
+
+    A ordenação era só por preço. Um cliente perguntou o valor da
+    IMPRESSÃO; a busca devolveu 130 itens, e os cinco mais baratos eram
+    PAPEL A4 a R$ 0,25. O serviço "IMPRESSÃO (SEM CODIGO) - PRETA - ATÉ 9
+    FOLHAS", a R$ 1,50, existia no cadastro e nunca chegou à Peper: ela
+    perguntou tipo, cor e marca — de papel — e acabou dizendo que não
+    conseguia confirmar o preço. A loja faz impressão há anos.
+
+    Preço só desempata entre coisas que são a MESMA coisa. Antes disso
+    vem ser a coisa certa: quem tem o termo no começo do nome ganha de
+    quem só o menciona no meio, e esse ganha de quem apenas casou por
+    alguma palavra solta.
+    """
+    nome = _normalizar(produto.get("descricao") or "")
+    pedido = _normalizar(termo)
+    if not pedido:
+        return 2
+    if nome.startswith(pedido):
+        return 0
+    # Palavra inteira: evita que "cola" case dentro de "colagem" e suba.
+    if re.search(rf"(?<!\w){re.escape(pedido)}(?!\w)", nome):
+        return 1
+    # Pedido com várias palavras: vale se a PRIMEIRA abrir o nome
+    # ("lapis de cor" casando "LAPIS DE COR FABER").
+    primeira = pedido.split()[0]
+    if len(primeira) >= 4 and nome.startswith(primeira):
+        return 1
+    return 2
 
 
 def _variacoes(termo: str) -> List[str]:
@@ -436,7 +472,8 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
         com_preco = [
             p for p in vendaveis if (p.get("preco") or 0) >= PRECO_MINIMO_PLAUSIVEL
         ]
-        com_preco.sort(key=lambda p: p["preco"])
+        # Relevância primeiro, preço depois. Ver _relevancia().
+        com_preco.sort(key=lambda p: (_relevancia(p, termo_usado), p["preco"]))
         # Guardados à parte: não se oferece, mas o painel precisa saber
         # que existem para alguém corrigir o cadastro.
         preco_suspeito = [

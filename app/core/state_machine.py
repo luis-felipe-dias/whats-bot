@@ -229,7 +229,7 @@ class StateMachine:
         # DEFAULT
         # ============================================
         return "menu_principal", {
-            "texto": "Oi! Que bom ter você aqui com a gente na Papelaria Yup! 💙 Sou a Peper, e vou cuidar do seu atendimento. Me conta: o que você está procurando? Se for presente, me diz pra quem é e a idade. Se for material escolar, pode mandar a foto da lista, que já separamos tudo pra você.\n\n1️⃣ PROMOÇÕES\n2️⃣ SERVIÇOS\n3️⃣ ATENDIMENTO\n4️⃣ INFORMAÇÕES\n5️⃣ TRABALHE CONOSCO",
+            "texto": "Oi! Que bom ter você aqui com a gente na Papelaria Yup! 💙 Sou a Peper, e vou cuidar do seu atendimento.\n\nMe conta: o que você está procurando?\n\nSe for presente, me diz pra quem é e a idade. Se for material escolar, pode mandar a foto da lista, que já separamos tudo pra você.\n\n1️⃣ PROMOÇÕES\n2️⃣ SERVIÇOS\n3️⃣ ATENDIMENTO\n4️⃣ INFORMAÇÕES\n5️⃣ TRABALHE CONOSCO",
             "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
         }
     
