@@ -15,3 +15,34 @@ __pycache__/
 logs/
 *.log
 .DS_Store
+# ── Arquivos de ambiente que NÃO começam com ponto ───────────────────────
+#
+# 02/12/2026: `env-novo.txt` e `env-production-novo.txt` apareceram soltos
+# na raiz do painel. As regras acima só pegam nomes iniciados em ponto
+# (`.env*`), então estes dois ficaram listados como untracked — a um
+# `git add .` de irem para um repositório PÚBLICO com a string do Mongo e
+# o JWT_SECRET dentro.
+#
+# O padrão é largo de propósito: qualquer coisa com "env" no nome e
+# extensão de texto fica de fora. Um arquivo legítimo que caia aqui se
+# adiciona com `git add -f`, e isso é uma decisão consciente — o contrário
+# é um vazamento silencioso.
+env
+env-*
+env.*
+*env*.txt
+*env*.bak
+*env*.save
+*.env
+*.env.*
+
+# ── Chaves e credenciais soltas ──────────────────────────────────────────
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+_segredos/
+segredos/

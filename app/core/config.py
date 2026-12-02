@@ -108,6 +108,13 @@ class Settings(BaseSettings):
     # errado — por isso o padrão é ligado, e desligar é uma linha no .env.
     filtro_palavras_ativo: bool = True
 
+    # Fora do horário da loja, nada automático fala: só a mensagem de
+    # ausência (uma por período fechado). O padrão é False porque a Peper
+    # ainda não foi testada o bastante para atender sem ninguém por perto.
+    # Quando o Pablo confiar nela, ATENDER_FORA_DO_HORARIO=true no .env
+    # devolve o comportamento antigo — sem deploy, sem mexer em código.
+    atender_fora_do_horario: bool = False
+
     # Backend de estoque (meu_projeto). O bot consulta produto AQUI,
     # nunca direto no Olist — um dono do token, um limitador.
     #

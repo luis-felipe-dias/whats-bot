@@ -66,10 +66,36 @@ PADRAO: List[Dict[str, Any]] = [
 
     # ── Tom (a Yup não é fria nem burocrática) ──
     {"termo": "prezado cliente", "acao": "trocar", "troca_por": "oi", "motivo": "tom frio"},
-    {"termo": "estou à disposição", "acao": "trocar", "troca_por": "qualquer coisa me chama",
-     "motivo": "tom burocrático"},
+    # "estou à disposição" NÃO entra mais: é parte da variação 1 da saudação
+    # aprovada (Saudação Yup, Rev01 de 01/12/2026). O filtro estava trocando
+    # a frase oficial da marca.
     {"termo": "informamos que", "acao": "trocar", "troca_por": "", "motivo": "tom burocrático"},
     {"termo": "venho por meio desta", "acao": "trocar", "troca_por": "", "motivo": "tom burocrático"},
+
+    # ── POP Atendimento Online, 01/12/2026: proibidas na mensagem ──
+    # O POP lista estas nominalmente. O prompt já pede; aqui é a rede.
+    {"termo": "como posso te ajudar", "acao": "bloquear",
+     "motivo": "POP 01/12/2026: trata o cliente como atendimento, não como visita"},
+    {"termo": "como posso ajudar", "acao": "bloquear",
+     "motivo": "POP 01/12/2026: mesma frase, outra forma"},
+    {"termo": "como podemos ajudar", "acao": "bloquear",
+     "motivo": "POP 01/12/2026: mesma frase, outra forma"},
+    {"termo": "posso ajudar", "acao": "bloquear",
+     "motivo": "POP 01/12/2026: mesma frase, outra forma"},
+    {"termo": "que alegria", "acao": "bloquear",
+     "motivo": "POP 01/12/2026: soa forçada"},
+    {"termo": "assistente virtual", "acao": "bloquear",
+     "motivo": "POP 01/12/2026: a equipe e a Peper não usam esse termo"},
+    {"termo": "bem-vindo(a)", "acao": "trocar", "troca_por": "bem-vinda",
+     "motivo": "POP 01/12/2026: nunca '(a)' na mensagem"},
+    {"termo": "obrigado(a)", "acao": "trocar", "troca_por": "obrigada",
+     "motivo": "POP 01/12/2026: quem escreve é a Peper"},
+    {"termo": "obrigado", "acao": "trocar", "troca_por": "obrigada",
+     "motivo": "POP 01/12/2026: concorda com quem escreve, e quem escreve é a Peper"},
+    {"termo": "yup papelaria", "acao": "trocar", "troca_por": "Papelaria Yup",
+     "motivo": "nome da loja invertido"},
+    {"termo": "últimas peças", "acao": "bloquear", "motivo": "urgência inventada"},
+    {"termo": "só hoje", "acao": "bloquear", "motivo": "urgência inventada"},
 
     # ── Pagamento fora do canal oficial (Manual de Cultura) ──
     {"termo": "pix de conta pessoal", "acao": "bloquear", "motivo": "só canal oficial"},
@@ -102,9 +128,30 @@ def invalidar_cache() -> None:
 
 
 def _padrao(termo: str) -> re.Pattern:
-    # \b nas pontas para "lucro" não casar dentro de "lucrosa"; a lista é
-    # de termos que a marca não usa, não de pedaços de palavra.
-    return re.compile(r"\b" + re.escape(termo.strip()) + r"\b", re.IGNORECASE)
+    # Borda de palavra sem usar \b: \b olha o caractere ANTERIOR, então um
+    # termo que termina em símbolo — "bem-vindo(a)", "obrigado(a)" — nunca
+    # casava, porque ")" não é caractere de palavra e o \b final exigia
+    # que fosse. Com (?<!\w) e (?!\w) a regra continua impedindo que
+    # "lucro" case dentro de "lucrosa" e passa a aceitar os terminados em
+    # símbolo. Descoberto em 02/12/2026, testando as regras do POP.
+    termo = termo.strip()
+    inicio = r"(?<!\w)" if termo[:1].isalnum() else ""
+    fim = r"(?!\w)" if termo[-1:].isalnum() else ""
+    return re.compile(inicio + re.escape(termo) + fim, re.IGNORECASE)
+
+
+def _com_caixa(original: str, troca: str) -> str:
+    """
+    Mantém a caixa do texto do cliente: "Obrigado" vira "Obrigada", não
+    "obrigada" no meio da frase — e muito menos no começo dela.
+    """
+    if not troca or not original:
+        return troca
+    if original.isupper() and len(original) > 1:
+        return troca.upper()
+    if original[:1].isupper():
+        return troca[:1].upper() + troca[1:]
+    return troca
 
 
 async def para_prompt() -> str:
@@ -135,6 +182,9 @@ async def verificar(texto: str) -> Dict[str, Any]:
     chamar a equipe, nunca mandar um texto remendado às pressas.
     """
     regras = await carregar()
+    # Do termo mais longo para o mais curto: senão "obrigado" casa dentro
+    # de "obrigado(a)" e o resultado vira "obrigada(a)".
+    regras = sorted(regras, key=lambda r: len(str(r.get("termo") or "")), reverse=True)
     achados: List[Dict[str, str]] = []
     bloquear = False
     saida = texto or ""
@@ -153,7 +203,10 @@ async def verificar(texto: str) -> Dict[str, Any]:
         if acao == "bloquear":
             bloquear = True
         elif acao == "trocar":
-            saida = padrao.sub(r.get("troca_por", ""), saida)
+            troca_por = r.get("troca_por", "")
+            saida = padrao.sub(
+                lambda m: _com_caixa(m.group(0), troca_por), saida
+            )
             # a troca por vazio deixa espaço duplo e vírgula órfã
             saida = re.sub(r"\s{2,}", " ", saida).replace(" ,", ",").strip()
 

@@ -385,6 +385,40 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
                 await sessao_service.cliente_enviou_mensagem(sessao["id"])
                 return
 
+            # 2.5 FORA DO HORÁRIO — nada automático fala, só o aviso.
+            #
+            # Entra DEPOIS da posse e do status humano de propósito: se um
+            # atendente está trabalhando fora do horário, a conversa é
+            # dele e já retornou acima. Aqui só chega cliente que seria
+            # atendido por bot.
+            #
+            # O aviso sai UMA VEZ por período fechado (carimbo na sessão),
+            # não uma por mensagem: o cliente que manda três mensagens às
+            # 23h recebe um aviso, não três.
+            from app.core import expediente
+            from app.core.config import settings
+
+            if not settings.atender_fora_do_horario and not expediente.aberta():
+                if expediente.deve_avisar(sessao):
+                    await mensagem_service.enfileirar_resposta(
+                        contato_id=contato["id"],
+                        sessao_id=sessao["id"],
+                        mensagem=expediente.MENSAGEM_AUSENCIA,
+                    )
+                    await sessao_service.atualizar_sessao(
+                        sessao["id"], expediente.registrar_aviso()
+                    )
+                    logger.info(
+                        "Fora do horário: aviso enviado para %s. Reabre em %s.",
+                        telefone, expediente.proxima_abertura(),
+                    )
+                else:
+                    logger.info(
+                        "Fora do horário: %s já avisado neste período, calado.",
+                        telefone,
+                    )
+                return
+
             # 3. Peper atende
             if e_peper:
                 await ia_responder(

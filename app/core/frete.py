@@ -69,11 +69,14 @@ FAIXAS = [
 # 2. O texto do frete grátis dizia "seu frete de R$ 12,99". Quem cruza os
 #    R$ 149,99 estava pagando R$ 6,49 — essa é a economia real naquele
 #    momento. A marca não usa vantagem inflada, então o número é 6,49.
+# Sem emoji: o POP de Atendimento Online (01/12/2026) proíbe emoji em
+# preço, prazo e frete. Os textos são os da campanha aprovada pela
+# Leidiane, só que limpos.
 AVISOS = {
-    "frete normal": "Faltam {falta} para seu frete sair pela METADE ✈️",
-    "metade do frete": "Seu frete saiu pela metade! Faltam {falta} para o FRETE GRÁTIS 🎁",
-    "frete grátis": "Parabéns! Seu frete de {economia} ficou por nossa conta 💙",
-    "abaixo do minimo": "Faltam {falta} para fechar a entrega — o mínimo é {minimo} ✈️",
+    "frete normal": "Faltam {falta} para seu frete sair pela METADE",
+    "metade do frete": "Seu frete saiu pela metade! Faltam {falta} para o FRETE GRÁTIS",
+    "frete grátis": "Parabéns! Seu frete de {economia} ficou por nossa conta",
+    "abaixo do minimo": "Faltam {falta} para fechar a entrega — o mínimo é {minimo}",
 }
 
 

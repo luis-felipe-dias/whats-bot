@@ -91,7 +91,10 @@ ROTULOS = {
     "horario_sabado": "Horário",
     "horario_domingo": "Horário",
     "pagamento": "Formas de pagamento",
-    "pix": "Pix",
+    # "Pix" sozinho brigava com a linha de pagamento: a ficha dizia que
+    # aceita Pix e, logo abaixo, listava "Pix" entre o que ela não sabe.
+    # O campo sempre foi a CHAVE, não a forma de pagamento.
+    "pix": "Chave Pix",
     "entrega": "Entrega",
     "trocas": "Trocas e devoluções",
     "encomenda": "Encomendas",

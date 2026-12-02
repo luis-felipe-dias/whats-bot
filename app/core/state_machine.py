@@ -29,12 +29,12 @@ class StateMachine:
             # Se estiver em um submenu, volta para o menu principal
             if estado_atual in ["promocoes", "servicos", "atendimento", "informacoes", "trabalhe"]:
                 return "menu_principal", {
-                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                    "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             # Se estiver no menu principal, mantém
             return "menu_principal", {
-                "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                 "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
             }
         
@@ -51,7 +51,7 @@ class StateMachine:
         eh_inicio_de_conversa = sessao.get("_recem_criada", False) and estado_atual == "menu_principal"
         if eh_inicio_de_conversa or msg_clean in ["olá", "ola", "oi", "bomdia", "boatarde", "boanoite", "tudobem", "inicio", "menu", "start"]:
             return "menu_principal", {
-                "texto": "Oi! Sou a Peper, a assistente virtual da Yup 💙\n\nO nome da loja veio daquele \"Yuuup!\" que criança solta quando acha algo que encanta — é essa alegria que a gente quer em cada visita.\n\nMe conta o que você tá procurando ⭐",
+                "texto": "Oi! Que bom ter você aqui com a gente na Papelaria Yup! 💙 Sou a Peper, e vou cuidar do seu atendimento.\n\nO nome da loja veio daquele \"Yuuup!\" que criança solta quando acha algo que encanta — é essa alegria que a gente quer em cada visita.\n\nMe conta: o que você está procurando?",
                 "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
             }
         
@@ -71,7 +71,7 @@ class StateMachine:
                 }
             elif msg_clean in ["atendimento", "3"]:
                 return "atendimento", {
-                    "texto": "🤝 *ATENDIMENTO YUP*\n\nComo podemos ajudar? Selecione uma opção: 💙",
+                    "texto": "*ATENDIMENTO YUP*\n\nMe conta o que você precisa — é só escolher: 💙",
                     "botoes": ["👨‍💼 ATENDENTE", "📦 MEU PEDIDO", "🔄 TROCAS", "⚠️ RECLAMAÇÕES", "💡 SUGESTÕES", "◀️ VOLTAR"]
                 }
             elif msg_clean in ["informações", "informacoes", "4"]:
@@ -111,7 +111,7 @@ class StateMachine:
                 }
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                    "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -132,7 +132,7 @@ class StateMachine:
                 return self._atendente("PLASTIFICAÇÃO", "plastificacao", "tecnico")
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                    "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -157,7 +157,7 @@ class StateMachine:
                 return self._atendente("SUGESTÃO", "sugestoes", "qualidade")
             elif msg_clean in ["voltar", "◀️ voltar", "6"]:
                 return "menu_principal", {
-                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                    "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -187,7 +187,7 @@ class StateMachine:
                 }
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                    "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -209,7 +209,7 @@ class StateMachine:
                 return self._atendente("ENVIO DE CURRÍCULO", "curriculo", "rh")
             elif msg_clean in ["voltar", "◀️ voltar"]:
                 return "menu_principal", {
-                    "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.",
+                    "texto": "Voltamos pro começo. Me conta: o que você está procurando?",
                     "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
                 }
             else:
@@ -229,7 +229,7 @@ class StateMachine:
         # DEFAULT
         # ============================================
         return "menu_principal", {
-            "texto": "Oi! Sou a Peper 💙 Fica à vontade, tô aqui pra te ajudar a achar o que precisar.\n\n1️⃣ PROMOÇÕES\n2️⃣ SERVIÇOS\n3️⃣ ATENDIMENTO\n4️⃣ INFORMAÇÕES\n5️⃣ TRABALHE CONOSCO",
+            "texto": "Oi! Que bom ter você aqui com a gente na Papelaria Yup! 💙 Sou a Peper, e vou cuidar do seu atendimento. Me conta: o que você está procurando? Se for presente, me diz pra quem é e a idade. Se for material escolar, pode mandar a foto da lista, que já separamos tudo pra você.\n\n1️⃣ PROMOÇÕES\n2️⃣ SERVIÇOS\n3️⃣ ATENDIMENTO\n4️⃣ INFORMAÇÕES\n5️⃣ TRABALHE CONOSCO",
             "botoes": ["🛍️ PROMOÇÕES", "🖨️ SERVIÇOS", "🤝 ATENDIMENTO", "📍 INFORMAÇÕES", "💼 TRABALHE CONOSCO"]
         }
     
@@ -244,7 +244,7 @@ class StateMachine:
     
     def _atendente(self, servico: str, tipo: str, setor: str) -> Tuple[str, Dict]:
         return "atendimento_humano", {
-            "texto": f"🔄 *{servico}*\n\n📌 Seu pedido foi registrado! Um atendente da Yup Papelaria entrará em contato em breve.\n\n⚠️ Digite CANCELAR para voltar ao menu principal. 💙",
+            "texto": f"🔄 *{servico}*\n\n📌 Seu pedido foi registrado! Um atendente da Papelaria Yup entrará em contato em breve.\n\n⚠️ Digite CANCELAR para voltar ao menu principal. 💙",
             "botoes": ["❌ CANCELAR"],
             "criar_fila_humana": True,
             "tipo_fila": tipo,
