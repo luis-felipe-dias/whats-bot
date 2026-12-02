@@ -137,6 +137,51 @@ def _normalizar(texto: str) -> str:
     ).lower().strip()
 
 
+# Palavras do pedido que não descrevem o produto e por isso não contam
+# como atributo não atendido.
+_PALAVRAS_VAZIAS = {
+    "para", "pra", "com", "sem", "uma", "uns", "umas", "dos", "das",
+    "que", "tem", "quero", "preciso", "voces", "vcs", "tipo", "coisa",
+    "produto", "item", "aqui", "sobre", "qual", "quanto", "custa",
+    "valor", "preco", "mais", "menos", "muito", "pouco", "tambem",
+}
+
+
+def atributos_nao_atendidos(opcoes: List[Dict[str, Any]], termo: str) -> List[str]:
+    """
+    Palavras do pedido que NÃO aparecem em nenhuma opção encontrada.
+
+    POR QUE EXISTE (02/12/2026)
+
+    O cliente pediu COPO TÉRMICO. A busca trouxe COPO AMERICANO — que é
+    copo, casa com metade do pedido e ordena bem. A Peper ofereceu como
+    se fosse o que ele pediu, sem dizer que de térmico não tinha nada, e
+    sem chamar ninguém para confirmar. É o pior tipo de erro de
+    atendimento: não parece erro. O cliente só descobre quando abre a
+    sacola.
+
+    A busca casa por aproximação, então sempre vai trazer algo. O que
+    faltava era alguém dizer QUAL PARTE DO PEDIDO não foi atendida. Isso
+    é comparação de texto, não julgamento — então é trabalho de código,
+    não do modelo.
+    """
+    pedido = [
+        p for p in _normalizar(termo).split()
+        if len(p) >= 4 and p not in _PALAVRAS_VAZIAS
+    ]
+    if not pedido:
+        return []
+
+    nomes = " ".join(_normalizar(o.get("descricao") or "") for o in opcoes)
+    faltando = []
+    for palavra in pedido:
+        # Raiz de 4 letras cobre plural e flexão: "termico"/"termica",
+        # "esportivo"/"esportiva".
+        if palavra[:4] not in nomes:
+            faltando.append(palavra)
+    return faltando
+
+
 def _relevancia(produto: Dict[str, Any], termo: str) -> int:
     """
     Quanto este produto É o que o cliente pediu — 0 é o melhor.
@@ -550,6 +595,20 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
 
         opcoes = com_preco[:limite]
 
+        # O que o cliente pediu e NÃO veio em nenhuma opção.
+        faltando = atributos_nao_atendidos(opcoes, termo)
+        alerta_atributo = ""
+        if faltando:
+            lista = ", ".join(f"'{p}'" for p in faltando)
+            alerta_atributo = (
+                f" ATENÇÃO: {lista} — que o cliente pediu — NÃO aparece no nome "
+                f"de nenhum destes produtos. Você NÃO pode afirmar que eles são "
+                f"isso. Ou busque de novo com outras palavras, ou diga com todas "
+                f"as letras que vai confirmar e use chamar_humano. Oferecer um "
+                f"parecido como se fosse o pedido é o erro que faz o cliente "
+                f"descobrir em casa que levou a coisa errada."
+            )
+
         if perguntar:
             menor = f"{com_preco[0]['preco']:.2f}".replace(".", ",")
             primeiro = perguntar[0]
@@ -573,6 +632,7 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
                 f"Feche com a saída fácil ('se tanto faz, te mando as 3 que mais "
                 f"saem'). Nunca fale um valor sem confirmar com "
                 f"confirmar_preco_estoque."
+                f"{alerta_atributo}"
             )
         else:
             instrucao = (
@@ -580,6 +640,7 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
                 "cara, e diga que há outras se `tem_mais` for verdadeiro. Use "
                 "`a_partir_de` para dar o 'a partir de R$'. Só fale um valor "
                 "depois de confirmar com confirmar_preco_estoque."
+                + alerta_atributo
             )
 
         return {
@@ -595,6 +656,7 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
             "cores": cores[:MAX_FACETAS],
             "marcas": marcas[:MAX_MARCAS],
             "perguntar": perguntar,
+            "atributos_nao_atendidos": faltando,
             "preco_suspeito": preco_suspeito[:5],
             "opcoes": opcoes,
             "tem_mais": len(com_preco) > len(opcoes),

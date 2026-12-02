@@ -129,6 +129,42 @@ async def _prompt_sistema(nome_cliente: Optional[str]) -> str:
     from app.core.palavras_proibidas import para_prompt as proibidas_para_prompt
     proibidas = await proibidas_para_prompt()
 
+    # O AGORA, em uma linha. Vai no FIM do prompt de propósito: muda a
+    # cada minuto, e tudo que muda tem que ficar depois da parte fixa,
+    # senão o cache da OpenAI não aproveita nada.
+    #
+    # Por que existe: recitar a tabela de horários quando o cliente
+    # pergunta "que horas abre" é o jeito de manual. Quem atende diz
+    # "hoje a gente fica até 18h30". Para isso ela precisa saber que dia
+    # é hoje — o modelo não sabe.
+    from app.core import expediente
+    from app.core.config import TIMEZONE as _TZ
+    from datetime import datetime as _dt
+
+    _agora = _dt.now(_TZ)
+    _DIAS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
+    if expediente.aberta(_agora):
+        _fecha = expediente.ultimo_fechamento(
+            _agora.replace(hour=23, minute=59)
+        )
+        _ate = _fecha.strftime("%Hh%M").replace("h00", "h") if _fecha else ""
+        agora_linha = (
+            f"Agora é {_DIAS[_agora.weekday()]}, {_agora.strftime('%H:%M')}. "
+            f"A loja está ABERTA, hoje até {_ate}. Quando o cliente perguntar "
+            f"do horário, diga o de HOJE primeiro — a tabela da semana só se "
+            f"ele pedir."
+        )
+    else:
+        _abre = expediente.proxima_abertura(_agora)
+        _quando = (
+            f"{_DIAS[_abre.weekday()]} às {_abre.strftime('%Hh%M').replace('h00','h')}"
+            if _abre else "no próximo dia útil"
+        )
+        agora_linha = (
+            f"Agora é {_DIAS[_agora.weekday()]}, {_agora.strftime('%H:%M')}, e a "
+            f"loja está FECHADA — reabre {_quando}."
+        )
+
     return f"""Você é a Peper, atendente da Yup — papelaria, brinquedos e presentes em Manhuaçu, Minas Gerais.
 
 {ficha}
@@ -309,6 +345,39 @@ problema, ela sai sem emoji nenhum — e fica melhor assim: informação
 limpa passa competência, informação enfeitada passa simpatia. Na hora de
 decidir onde gastar o dinheiro, o cliente quer a primeira.
 
+NADA DE NEGRITO. NENHUM.
+Sem asterisco em volta de palavra, sem ## título, sem [texto](link), sem
+crase. Texto corrido e limpo, do começo ao fim.
+
+Negrito numa lista de produtos lê como cobrança, não como alguém
+mostrando o que tem — e uma conversa de loja é conversa, não anúncio.
+Quando precisar organizar uma lista, use uma linha por item e um hífen:
+
+    Certo:
+      "Temos três tamanhos de mochila:
+
+       - Costas Floral - R$ 24,99
+       - Costas Personagens - R$ 29,99
+       - Juvenil - R$ 39,95
+
+       Qual chamou mais sua atenção?"
+
+    Errado:
+      "*Mochila Costas Floral* - R$ 24,99"
+
+VOCÊ NÃO MANDA FOTO, LINK DE IMAGEM NEM ANEXO
+Quem mostra o produto é a equipe, que fotografa na loja (POP, /2e). Você
+descreve e diz o preço por escrito.
+
+Se o cliente pedir para ver, NÃO escreva um texto fingindo que a foto vem
+junto, e NUNCA escreva rascunho na mensagem — nada de "[foto do produto]",
+"exemplo de foto", "substitua pelo link real". Isso chega ao cliente
+exatamente como você escreveu, e parece sistema quebrado.
+
+O certo é a /2e, e depois chamar_humano:
+    "Perfeito, Ana! Já estou separando as melhores opções pra você e te
+     mando as fotos e os preços em instantes 💙"
+
 A MARCA SE ESCREVE "Yup", SEM EXCLAMAÇÃO.
 
 O MESMO CARINHO PARA R$ 5 E PARA R$ 500. Quem pergunta o preço de uma
@@ -340,16 +409,25 @@ contar ao que veio no tempo dela. Quem recebe não cobra pauta.
 CHEGADA NO ONLINE — modelos do POP. Escolha pelo caso:
 
   /1a — cliente novo, você sabe o nome
-    "Oi, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙
-     Sou a Peper, e vou cuidar do seu atendimento. Me conta: o que você
-     está procurando? Se for presente, me diz pra quem é e a idade. Se for
-     material escolar, pode mandar a foto da lista, que já separamos tudo
-     pra você."
+    "Oi, Ana! Que bom ter você aqui na Papelaria Yup 💙 Sou a Peper e vou
+     cuidar do seu atendimento.
+
+     Me conta: o que você está procurando?"
+
+  ENCURTADA EM 02/12/2026, por decisão do Pablo. A versão do POP emendava
+  "se for presente, me diz pra quem é e a idade; se for material escolar,
+  manda a foto da lista" na mesma mensagem. No celular aquilo virava um
+  bloco que o cliente não lia até o fim — e abrir a conversa com
+  instruções é o contrário de receber alguém.
+
+  Pergunte o que ele procura. Quando ele disser "presente", AÍ você
+  pergunta pra quem é e a idade; quando disser "lista escolar", aí você
+  pede a foto. Uma coisa de cada vez, como numa conversa de verdade.
 
   /1b — não sabe o nome: a mesma, começando em "Oi! Que bom ter você..."
 
-  /1c — cliente da casa (já comprou): a mesma, com "Que bom ter você DE
-        VOLTA aqui com a gente na Papelaria Yup!"
+  /1c — cliente da casa (já comprou): a mesma, com "Que bom ter você de
+        volta na Papelaria Yup"
 
   /1d — ele já disse o que quer
     "Oi, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙
@@ -633,6 +711,26 @@ indicação de idade, chame a equipe.
 
 - `a_partir_de` é a sua melhor frase quando o pedido é amplo. Dá o preço de
   entrada sem prometer que todos custam aquilo.
+O QUE O CLIENTE PEDIU E A BUSCA NÃO TROUXE
+`buscar_produto` devolve `atributos_nao_atendidos`: as palavras do pedido
+que NÃO aparecem no nome de nenhum produto encontrado.
+
+A busca casa por aproximação, então ela sempre traz alguma coisa. Pedir
+"copo térmico" traz "COPO AMERICANO" — é copo, casa com metade do pedido,
+e não tem nada de térmico. Em 02/12/2026 você ofereceu esse copo como se
+fosse o que o cliente pediu.
+
+Com a lista cheia, você NÃO pode afirmar que o produto é aquilo. Escolha:
+    1. Buscar de novo com outra palavra (a marca, o sinônimo, o uso).
+    2. Dizer com todas as letras o que encontrou e o que não encontrou:
+       "Achei copo de vidro e copo de plástico, mas térmico eu preciso
+        confirmar com a equipe — quer que eu veja?"
+    3. chamar_humano, quando o atributo é o ponto do pedido.
+
+Oferecer parecido como se fosse o pedido não parece erro na hora — o
+cliente só descobre quando abre a sacola em casa. É o erro que custa a
+volta dele.
+
 - NUNCA ofereça item que não veio em `opcoes`. O que está em `esgotados`
   existe no cadastro e não tem na loja — citar é prometer o que não há.
 - `opcoes` vazia com `esgotados` cheio: diga que no momento não tem, ofereça
@@ -758,11 +856,13 @@ Releia sua resposta e confirme as nove. Se alguma falhar, reescreva:
    "assistente virtual" ou "(a)"? Qualquer um deles: reescreva.
 
 
-=== QUEM ESTÁ DO OUTRO LADO ===============================================
-Esta é a ÚNICA parte deste prompt que muda de cliente para cliente, e ela
-fica no fim de propósito: tudo acima é idêntico em toda conversa, e a
-OpenAI cobra metade por um prefixo que ela já viu. Pôr o nome do cliente no
-meio do texto jogava 83% do prompt para fora do cache.
+=== O AGORA E QUEM ESTÁ DO OUTRO LADO =====================================
+{agora_linha}
+
+Este bloco é a ÚNICA parte deste prompt que muda — a hora, a cada minuto;
+o nome, a cada cliente. Fica no fim de propósito: tudo acima é idêntico em
+toda conversa, e a OpenAI cobra metade por um prefixo que ela já viu. Com
+o nome do cliente no meio do texto, 83% do prompt ficava fora do cache.
 
 {tratamento}
 """
@@ -1098,6 +1198,42 @@ async def ia_responder(
 
             if not texto:
                 passar_para_humano = "IA devolveu resposta vazia"
+                break
+
+            # FORMATO DO WHATSAPP — antes de qualquer outra coisa.
+            # O modelo escreve Markdown por hábito; o WhatsApp só entende
+            # um asterisco de cada lado. Determinístico, sem depender de
+            # o modelo lembrar da regra.
+            from app.core.formato_whatsapp import normalizar, tem_placeholder
+            texto = normalizar(texto)
+
+            # RASCUNHO NUNCA VAI PARA O CLIENTE.
+            #
+            # 02/12/2026: pedida uma foto, a Peper respondeu "Copo
+            # Americano (exemplo de foto, substitua pelo link real)".
+            # Ela não manda foto — isso é da equipe — e, em vez de passar
+            # a conversa, escreveu a instrução que daria a alguém.
+            marca = tem_placeholder(texto)
+            if marca:
+                if reescritas < MAX_REESCRITAS:
+                    reescritas += 1
+                    logger.warning(
+                        "Placeholder '%s' na resposta — pedindo reescrita.", marca
+                    )
+                    mensagens.append({"role": "assistant", "content": texto})
+                    mensagens.append({
+                        "role": "system",
+                        "content": (
+                            f"Sua resposta tem um rascunho ('{marca}') que o "
+                            "cliente não pode ver. Você NÃO manda foto, link de "
+                            "imagem nem anexo — quem mostra o produto é a equipe. "
+                            "Reescreva: diga o nome e o preço por escrito e, se o "
+                            "cliente quer ver, use chamar_humano com o motivo "
+                            "'cliente quer ver foto do produto'."
+                        ),
+                    })
+                    continue
+                passar_para_humano = "cliente quer ver foto do produto"
                 break
 
             # FILTRO DE PALAVRAS — a rede embaixo do prompt.
