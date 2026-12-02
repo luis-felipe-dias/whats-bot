@@ -182,6 +182,65 @@ def atributos_nao_atendidos(opcoes: List[Dict[str, Any]], termo: str) -> List[st
     return faltando
 
 
+def _tres_faixas(com_preco: List[Dict[str, Any]], termo: str) -> List[Dict[str, Any]]:
+    """
+    Três opções: uma mais em conta, uma recomendada e uma mais completa.
+
+    POR QUE TRÊS, E POR QUE ESPAÇADAS (02/12/2026)
+
+    A lista saía com os 5 mais baratos. Dois problemas. O primeiro é que
+    cinco itens quase idênticos e quase do mesmo preço não ajudam a
+    escolher — ajudam a adiar. No estudo das geleias, 30% compraram
+    quando havia 6 sabores e só 3% quando havia 24 (Iyengar & Lepper,
+    2000); o POP da Yup fixa três.
+
+    O segundo é mais sutil: pegar os mais baratos esconde a loja. O
+    cliente vê três canetas de R$ 1,42 e conclui que é isso que a Yup
+    tem. Com uma barata, uma do meio e uma melhor, ele vê a faixa — e
+    escolhe dentro dela.
+
+    A do meio é a que vende. Com três opções a pessoa tende à
+    intermediária: ela não é a decisão de quem está contando moeda nem a
+    de quem está gastando demais (Simonson, 1989 — o efeito compromisso,
+    citado no POP). Por isso a instrução manda indicar a segunda.
+
+    A escolha sai só entre os itens de MELHOR relevância: num pedido de
+    "copo térmico", o caro não pode ser um copo qualquer que entrou por
+    casar meia palavra.
+    """
+    if len(com_preco) <= 3:
+        return com_preco
+
+    melhor = _relevancia(com_preco[0], termo)
+    nivel = [p for p in com_preco if _relevancia(p, termo) == melhor]
+    if len(nivel) < 3:
+        nivel = com_preco
+
+    # `nivel` já vem ordenado por preço.
+    barata = nivel[0]
+    meio = nivel[len(nivel) // 2]
+    # Percentil 85, não o último: o topo da lista costuma ser o item
+    # esquisito de R$ 400 que ninguém leva e que faz a loja parecer cara.
+    topo = nivel[min(int(len(nivel) * 0.85), len(nivel) - 1)]
+
+    escolhidas, vistos = [], set()
+    for p in (barata, meio, topo):
+        if p["codigo"] not in vistos:
+            vistos.add(p["codigo"])
+            escolhidas.append(p)
+
+    # Empate de preço pode colapsar as três numa só: completa com os
+    # próximos, para nunca devolver menos de três havendo mais.
+    for p in nivel:
+        if len(escolhidas) >= 3:
+            break
+        if p["codigo"] not in vistos:
+            vistos.add(p["codigo"])
+            escolhidas.append(p)
+
+    return sorted(escolhidas, key=lambda p: p["preco"])
+
+
 def _relevancia(produto: Dict[str, Any], termo: str) -> int:
     """
     Quanto este produto É o que o cliente pediu — 0 é o melhor.
@@ -277,7 +336,7 @@ TERMOS_SERVICO = {
 
 MAX_CANDIDATOS = 500  # teto que o espelho aceita numa chamada (medido 27/11)
 MAX_PAGINAS = 5       # 2.500 itens. Varrer tudo custou 1,5s medido em 27/11
-MAX_OPCOES = 5        # quanto a IA vê. Mais que isso vira lista despejada.
+MAX_OPCOES = 3        # três: barata, recomendada e completa. Ver _tres_faixas.
 MAX_MARCAS = 4
 MAX_FACETAS = 5       # quantas opções de tipo/cor a Peper oferece por vez
 
@@ -593,7 +652,7 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
                         "filtra": eixo != "idade",
                     })
 
-        opcoes = com_preco[:limite]
+        opcoes = _tres_faixas(com_preco, termo_usado)[:limite]
 
         # O que o cliente pediu e NÃO veio em nenhuma opção.
         faltando = atributos_nao_atendidos(opcoes, termo)
@@ -638,8 +697,13 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
             instrucao = (
                 "Ofereça no máximo 3 dessas opções, da mais barata para a mais "
                 "cara, e diga que há outras se `tem_mais` for verdadeiro. Use "
-                "`a_partir_de` para dar o 'a partir de R$'. Só fale um valor "
-                "depois de confirmar com confirmar_preco_estoque."
+                "São TRÊS opções, de propósito: a mais em conta, a "
+                "RECOMENDADA (a do meio) e a mais completa. Mostre as três, "
+                "da mais barata para a mais cara, e diga qual você indica e "
+                "por quê — a do meio, salvo quando o cliente já disse que "
+                "quer o mais barato ou o melhor. Com três a pessoa escolhe; "
+                "com uma lista ela adia. Só fale um valor depois de "
+                "confirmar com confirmar_preco_estoque."
                 + alerta_atributo
             )
 
@@ -691,6 +755,58 @@ def _codigo_plausivel(codigo: str) -> bool:
     return not any(ch in c for ch in (" ", "_", "/", "\\", "\t"))
 
 
+async def consultar_espelho(codigo: str) -> Dict[str, Any]:
+    """
+    Confere se o item EXISTE, sem dizer o preço ao cliente.
+
+    02/12/2026, decisão do Pablo: preço de espelho NÃO vai para o
+    cliente. O espelho atrasa alguns minutos, e um valor desatualizado
+    dito com convicção é pior que não dizer valor nenhum — quem ouve R$
+    12,90 e chega na loja para pagar R$ 15,90 não volta mais, e tem
+    razão.
+
+    Então esta função devolve o nome do produto e NÃO devolve `preco`.
+    A Peper confirma que tem, e diz que vai confirmar o valor.
+    """
+    if not _codigo_plausivel(codigo):
+        return {
+            "ok": False,
+            "motivo": "codigo_inventado",
+            "instrucao": (
+                f"'{codigo}' não é um código de produto. Use o `codigo` que "
+                "veio de buscar_produto."
+            ),
+        }
+
+    espelho = await _get(f"/estoque/produtos/{codigo}")
+    if espelho:
+        p = espelho.get("produto") if "produto" in espelho else espelho
+        if p and (p.get("descricao") or p.get("codigo")):
+            dados = {"ok": True, "fonte": "espelho", **_resumir(codigo, p)}
+            # O preço sai do resultado: o que a IA não recebe, ela não fala.
+            dados.pop("preco", None)
+            dados["preco"] = None
+            dados["instrucao"] = (
+                "Produto existe, mas o valor NÃO foi confirmado e você NÃO "
+                "tem o preço. NÃO invente, NÃO estime e NÃO diga 'por volta "
+                "de'. Confirme que temos o item e diga que já confirma o "
+                "valor — ex.: 'Temos sim! Só vou confirmar o valor certinho "
+                "e já te falo.' Em seguida use chamar_humano com o motivo "
+                "'confirmar preço de <produto>'."
+            )
+            return dados
+
+    return {
+        "ok": False,
+        "motivo": "codigo_nao_encontrado",
+        "codigo": codigo,
+        "instrucao": (
+            "Esse código não existe no catálogo. Busque de novo com outras "
+            "palavras e use o código que a busca devolver."
+        ),
+    }
+
+
 async def confirmar_preco_estoque(codigo: str) -> Dict[str, Any]:
     """
     Preço e saldo que PODEM ser falados para o cliente.
@@ -721,19 +837,6 @@ async def confirmar_preco_estoque(codigo: str) -> Dict[str, Any]:
     # DIRETO, sem envelope {"sucesso": ...}. A primeira versão checava
     # `sucesso` e por isso NUNCA confirmava preço — a Peper dizia "não
     # consegui confirmar o preço agora" para todo produto que existia.
-    espelho = await _get(f"/estoque/produtos/{codigo}")
-    if espelho:
-        p = espelho.get("produto") if "produto" in espelho else espelho
-        if p and (p.get("descricao") or p.get("codigo")):
-            return {"ok": True, "fonte": "espelho", **_resumir(codigo, p)}
-
-    return {
-        "ok": False,
-        "motivo": "codigo_nao_encontrado",
-        "codigo": codigo,
-        "instrucao": (
-            "Esse código não existe no catálogo. NÃO diga ao cliente que não "
-            "conseguiu confirmar o preço: busque o produto de novo com outras "
-            "palavras e use o código que a busca devolver."
-        ),
-    }
+    # Tempo real falhou. Cai no espelho — mas SEM preço: desde 02/12/2026
+    # nenhum valor de espelho vai para o cliente. Ver consultar_espelho().
+    return await consultar_espelho(codigo)

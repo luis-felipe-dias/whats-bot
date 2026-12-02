@@ -656,8 +656,12 @@ RECLAMAÇÃO SEMPRE PASSA PARA A EQUIPE (`chamar_humano`):
 - Você NUNCA inventa, estima ou "lembra" preço nem quantidade.
 - Para achar o item: `buscar_produto`.
 - Para falar VALOR ou dizer que TEM: `confirmar_preco_estoque` com o código.
-- Fonte "espelho" em vez de "tempo_real": diga o valor e avise que confirma
-  — ex.: "tá R$ 12,90 aqui, só confirmo certinho e já te falo".
+- Fonte "espelho" em vez de "tempo_real": você NÃO recebeu o preço, e não
+  existe preço aproximado. Confirme que a loja TEM o item, diga que vai
+  confirmar o valor, e chame a equipe:
+      "Temos sim! Só vou confirmar o valor certinho e já te falo 💙"
+  Um preço desatualizado dito com convicção é pior que não dizer valor:
+  quem ouve R$ 12,90 e chega na loja para pagar R$ 15,90 não volta.
 - Ferramenta falhou: NÃO adivinhe. `chamar_humano`.
 - Preço é sempre o preço real, sem "de/por" inventado e sem urgência falsa.
 
@@ -680,8 +684,30 @@ LISTA de eixos, já na ordem de utilidade), `tipos`, `cores`, `marcas`,
    Em brinquedo o primeiro eixo costuma ser `idade` — é a pergunta que a
    vendedora faz antes de qualquer outra.
 
-2) `perguntar` VAZIA -> já está estreito. Ofereça no máximo 3 de `opcoes`,
-   da mais barata para a mais cara, e diga que há mais se `tem_mais`.
+2) `perguntar` VAZIA -> `opcoes` vem com TRÊS, escolhidas de propósito:
+   a mais em conta, a RECOMENDADA (a do meio) e a mais completa. Mostre
+   as três nessa ordem, com uma linha por item, e DIGA QUAL VOCÊ INDICA,
+   com o motivo em poucas palavras — normalmente a do meio.
+
+   Por que a do meio: entre três preços, as pessoas tendem à
+   intermediária, que não é a escolha de quem está contando moeda nem a
+   de quem está gastando demais. Indicar ajuda a decidir; não indicar
+   devolve o trabalho ao cliente.
+
+   A exceção é quando ele já disse o que quer — "o mais barato que
+   resolva" ou "o melhor que vocês têm". Aí você indica o que ele pediu.
+
+       "Separei três pra você:
+
+        - Mochila Costas Floral - R$ 24,99
+        - Mochila Costas Personagens - R$ 29,99
+        - Mochila Juvenil Comboio - R$ 39,95
+
+        A do meio é a que mais sai pra essa idade: tem o mesmo tamanho da
+        primeira e o tecido aguenta o ano todo. Qual chamou mais sua
+        atenção?"
+
+   Diga que há mais opções se `tem_mais` for verdadeiro.
 
 3) Com o que o cliente responder, busque de novo incluindo no termo o que
    ele disse. Nunca pergunte duas vezes a mesma coisa.
@@ -1172,8 +1198,34 @@ async def ia_responder(
         _escalar("mensagem longa ou com vários itens")
 
     # Até 4 voltas: buscar -> confirmar -> redigir, com uma de folga.
-    for _ in range(4):
-        resposta = await openai_client.conversar(mensagens, FERRAMENTAS, modelo=modelo_atual)
+    # Na ÚLTIMA volta as ferramentas saem da mesa: ver o bloco logo abaixo.
+    VOLTAS = 4
+    for volta in range(VOLTAS):
+        # ÚLTIMA CHANCE DE ESCREVER (02/12/2026).
+        #
+        # Quando as voltas acabavam sem texto, a conversa ia para a fila
+        # com "IA não concluiu a resposta". Foi o que o log mostrou
+        # depois do teto do ERP: ela tentava confirmar preço de novo e de
+        # novo, nunca redigia, e o cliente — que só queria o valor da
+        # impressão — virou ticket.
+        #
+        # Na última volta ela entra sem ferramenta nenhuma e com uma
+        # ordem só: escreva com o que já tem. Quase sempre tem o
+        # suficiente; o que faltava era parar de procurar.
+        ferramentas = FERRAMENTAS
+        if volta == VOLTAS - 1:
+            ferramentas = []
+            mensagens.append({
+                "role": "system",
+                "content": (
+                    "Pare de usar ferramentas e RESPONDA AGORA, com o que "
+                    "você já tem nesta conversa. Se um preço veio do espelho, "
+                    "diga o valor e avise que confirma. Se faltou algo, diga o "
+                    "que sabe e pergunte o que falta. Só não deixe o cliente "
+                    "sem resposta."
+                ),
+            })
+        resposta = await openai_client.conversar(mensagens, ferramentas, modelo=modelo_atual)
         if not resposta:
             passar_para_humano = "Falha técnica na IA"
             break
@@ -1388,17 +1440,33 @@ async def ia_responder(
                 # conseguir informar o frete. Frete é conta local, não toca
                 # no Olist: não tinha por que ser barrado. Com o teto antigo
                 # de 3, isso acontecia na primeira conversa um pouco maior.
+                # TETO ESTOURADO NÃO PODE VIRAR CONVERSA PERDIDA.
+                #
+                # 02/12/2026: o teto devolvia `ok: False`. A Peper, sem
+                # preço, gastava as quatro voltas do loop tentando de
+                # novo, não montava resposta nenhuma e a conversa caía na
+                # equipe com o motivo "IA não concluiu a resposta". O log
+                # mostrou isso oito vezes seguidas numa pergunta só: o
+                # valor da impressão.
+                #
+                # E o teto é por MENSAGEM, não por conversa — ele estoura
+                # quando a busca traz vários itens certos e ela tenta
+                # confirmar um por um. Ou seja: quanto melhor a busca,
+                # mais rápido batia no teto. Exatamente ao contrário.
+                #
+                # Agora o teto para de consultar o Olist, não de
+                # responder: devolve o que o ESPELHO local já sabe, com
+                # fonte "espelho". Ela diz o valor e avisa que confirma —
+                # que é o mesmo comportamento de quando o tempo real
+                # falha, e já está no bloco 4 do prompt.
                 if consultas >= settings.ia_max_consultas_erp:
-                    logger.info("Teto de consultas ao ERP atingido nesta conversa.")
-                    resultado = {
-                        "ok": False,
-                        "motivo": "limite_de_consultas",
-                        "instrucao": (
-                            "Você já confirmou preço vezes demais nesta conversa. "
-                            "Não confirme mais nenhum: ofereça o que já confirmou, "
-                            "ou chame a equipe se o cliente quiser mais itens."
-                        ),
-                    }
+                    logger.info(
+                        "Teto de %d consultas ao ERP nesta mensagem — "
+                        "respondendo pelo espelho.", settings.ia_max_consultas_erp,
+                    )
+                    resultado = await ia_catalogo.consultar_espelho(
+                        args.get("codigo", "")
+                    )
                 else:
                     consultas += 1
                     resultado = await ia_catalogo.confirmar_preco_estoque(args.get("codigo", ""))

@@ -55,7 +55,13 @@ class Settings(BaseSettings):
     # da reposição). No pico da loja, ~100 conversas/hora usando 8 cada dá
     # ~13 chamadas/min — cabe com folga. Se um dia apertar, o que se baixa
     # é este número, não o da busca.
-    ia_max_consultas_erp: int = 8
+    # Consulta ao Olist não custa dinheiro, mas custa COTA: o rate limit
+    # é por conta (54/min na filial) e já é dividido com o sync de
+    # reposição. Por isso o teto subiu de 8 para 12 e não foi removido —
+    # com a lista reduzida a três opções, 12 é folga larga para uma
+    # mensagem, e o limitador continua existindo para o caso de um laço
+    # maluco consumir a cota da loja inteira no dia de movimento.
+    ia_max_consultas_erp: int = 12
     # Minutos que o cliente pode ficar na FILA sem nenhum atendente
     # responder antes de a Peper reassumir. 0 desliga.
     # Este prazo NAO e reposto quando o cliente manda outra mensagem: ele
