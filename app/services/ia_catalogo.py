@@ -217,11 +217,29 @@ def _tres_faixas(com_preco: List[Dict[str, Any]], termo: str) -> List[Dict[str, 
         nivel = com_preco
 
     # `nivel` já vem ordenado por preço.
+    #
+    # Percentis 40 e 70, com TETO de 4x a mais barata — não a mediana e o
+    # percentil 85, que foi a primeira tentativa (02/12/2026) e devolveu
+    # isto no catálogo real:
+    #     mochila -> R$ 24,99 / R$ 187,99 / R$ 329,99
+    #     caneta  -> R$ 1,42 / R$ 10,99 / R$ 34,99
+    # A terceira opção virava outra categoria de produto: mochila de
+    # carrinho para quem pediu mochila escolar, caneta metálica de
+    # presente para quem pediu caneta. Em vez de mostrar a faixa da loja,
+    # fazia a loja parecer cara — o oposto do objetivo.
+    #
+    # O teto é relativo ao que o cliente já viu como "a partir de": três
+    # preços só ajudam a escolher quando são do mesmo mundo.
+    TETO_MULTIPLO = 4.0
+
     barata = nivel[0]
-    meio = nivel[len(nivel) // 2]
-    # Percentil 85, não o último: o topo da lista costuma ser o item
-    # esquisito de R$ 400 que ninguém leva e que faz a loja parecer cara.
-    topo = nivel[min(int(len(nivel) * 0.85), len(nivel) - 1)]
+    piso = barata["preco"] or 0
+    plausivel = [p for p in nivel if not piso or p["preco"] <= piso * TETO_MULTIPLO]
+    if len(plausivel) < 3:
+        plausivel = nivel[:max(3, len(nivel) // 4)]
+
+    meio = plausivel[min(int(len(plausivel) * 0.40), len(plausivel) - 1)]
+    topo = plausivel[min(int(len(plausivel) * 0.70), len(plausivel) - 1)]
 
     escolhidas, vistos = [], set()
     for p in (barata, meio, topo):
@@ -231,7 +249,7 @@ def _tres_faixas(com_preco: List[Dict[str, Any]], termo: str) -> List[Dict[str, 
 
     # Empate de preço pode colapsar as três numa só: completa com os
     # próximos, para nunca devolver menos de três havendo mais.
-    for p in nivel:
+    for p in plausivel + nivel:
         if len(escolhidas) >= 3:
             break
         if p["codigo"] not in vistos:
