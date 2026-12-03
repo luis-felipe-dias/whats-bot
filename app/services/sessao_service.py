@@ -325,6 +325,28 @@ class SessaoService:
                     "respondida": msg.get("respondida", False)
                 }
 
+                # QUEM RESPONDEU, mensagem a mensagem (03/12/2026).
+                #
+                # O nome do atendente já era gravado em cada mensagem, mas
+                # ficava só no banco: o histórico não o devolvia, então o
+                # painel mostrava uma parede de balões iguais sem dizer se
+                # foi a Marcela, o Luís ou a Peper. Numa conversa que passa
+                # por três pessoas ao longo do dia, descobrir quem prometeu
+                # o quê virava arqueologia.
+                #
+                # Isto é INTERNO: o cliente não vê nada disso. O que ele
+                # recebe é a mensagem, e só.
+                if msg.get("atendente"):
+                    item["atendente"] = msg.get("atendente")
+                if msg.get("atendente_perfil"):
+                    item["atendente_perfil"] = msg.get("atendente_perfil")
+
+                # Miniatura do anexo enviado pelo painel: o original foi
+                # para a Meta e saiu do disco, isto é o que sobra para o
+                # histórico mostrar.
+                if msg.get("miniatura"):
+                    item["miniatura"] = msg.get("miniatura")
+
                 if msg.get("file_url"):
                     item["file_url"] = msg.get("file_url")
                     item["file_name"] = msg.get("file_name")
@@ -351,7 +373,13 @@ class SessaoService:
             logger.error(f"Erro ao buscar histórico: {str(e)}")
             return []
     
-    async def enviar_mensagem_humana(self, sessao_id: str, mensagem: str, atendente_nome: str = "Atendente"):
+    async def enviar_mensagem_humana(
+        self,
+        sessao_id: str,
+        mensagem: str,
+        atendente_nome: str = "Atendente",
+        atendente_perfil: str = None,
+    ):
         try:
             logger.info(f"📤 Enviando mensagem humana para sessão: {sessao_id}")
             
@@ -420,7 +448,10 @@ class SessaoService:
                 "conteudo": mensagem,
                 "data_hora": now_utc(),
                 "respondida": True,
-                "atendente": atendente_nome
+                "atendente": atendente_nome,
+                # Perfil de quem respondeu, para o histórico do painel.
+                # Nunca entra no texto que vai ao cliente.
+                "atendente_perfil": atendente_perfil,
             }
             await db.db.mensagens.insert_one(mensagem_data)
             logger.info(f"✅ Mensagem do atendente salva no histórico")

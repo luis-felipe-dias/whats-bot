@@ -1,5 +1,5 @@
 # app/api/human.py - CORREÇÃO PARA USAR O HELPER DE DATAS
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from typing import Optional
 from app.core.atendimento import CAMPOS_SEM_POSSE, campos_de_posse, modo_do_contato
@@ -42,6 +42,10 @@ SETOR_PARA_TIPO_TICKET = {
 class MensagemRequest(BaseModel):
     mensagem: str
     atendente_nome: Optional[str] = "Atendente"
+    # Perfil de quem respondeu ("Administrativo", "Vendedor"...). Fica
+    # SÓ no histórico interno — nunca vai para o cliente. Ver o comentário
+    # em get_historico_sessao.
+    atendente_perfil: Optional[str] = None
 
 class MensagemMidiaRequest(BaseModel):
     tipo_midia: str
@@ -327,7 +331,8 @@ async def enviar_mensagem_humana(session_id: str, request: MensagemRequest):
         result = await sessao_service.enviar_mensagem_humana(
             session_id,
             request.mensagem,
-            request.atendente_nome
+            request.atendente_nome,
+            request.atendente_perfil,
         )
         # Antes: sempre retornava 200 mesmo quando o WhatsApp recusou o envio
         # (result["success"] = False), e o painel tratava qualquer resposta
@@ -412,6 +417,261 @@ async def enviar_midia_humana(session_id: str, request: MensagemMidiaRequest):
     except Exception as e:
         logger.error(f"Erro ao enviar mídia: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# ============================================
+# ANEXAR ARQUIVO (upload do painel)
+# ============================================
+
+# Teto da Meta por tipo, em bytes. Estourar devolve erro genérico lá, então
+# barramos aqui para o atendente ver o motivo em vez de um "falhou".
+LIMITES_MIDIA = {
+    "imagem": 5 * 1024 * 1024,
+    "documento": 100 * 1024 * 1024,
+    "video": 16 * 1024 * 1024,
+    "audio": 16 * 1024 * 1024,
+}
+
+# HEIC, HEIF e WEBP não são aceitos pelo WhatsApp, mas SÃO o que o
+# celular produz: foto de iPhone sai em HEIC por padrão. Aceitamos na
+# entrada e convertemos para JPEG antes de subir — ver _normalizar_imagem.
+# Rejeitar aqui seria a atendente tirar a foto do produto e levar "formato
+# inválido" na cara, sem entender por quê.
+IMAGENS_CONVERSIVEIS = {"image/heic", "image/heif", "image/webp", "image/tiff"}
+
+MIMES_ACEITOS = {
+    "imagem": {"image/jpeg", "image/png"} | IMAGENS_CONVERSIVEIS,
+    "documento": {
+        "application/pdf", "application/msword", "text/plain",
+        "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    },
+    "video": {"video/mp4", "video/3gpp"},
+    "audio": {"audio/aac", "audio/mp4", "audio/mpeg", "audio/amr", "audio/ogg"},
+}
+
+LADO_MINIATURA = 320      # px no maior lado
+MINIATURA_QUALIDADE = 70
+
+
+def _tipo_por_mime(mime: str) -> Optional[str]:
+    for tipo, aceitos in MIMES_ACEITOS.items():
+        if mime in aceitos:
+            return tipo
+    return None
+
+
+def _normalizar_imagem(conteudo: bytes, mime: str, nome: str):
+    """
+    Converte para JPEG o que o WhatsApp não aceita. Devolve (bytes, mime, nome).
+
+    Também é onde a foto grande encolhe: uma câmera de celular entrega 8 a
+    12 MB por foto e o teto da Meta para imagem é 5 MB. Em vez de recusar,
+    reduzimos — a foto de um produto no WhatsApp é vista num retângulo de
+    poucos centímetros, e 2000px de lado já é mais do que suficiente.
+    """
+    if mime not in IMAGENS_CONVERSIVEIS and len(conteudo) <= LIMITES_MIDIA["imagem"]:
+        return conteudo, mime, nome
+
+    try:
+        import io as _io
+        from PIL import Image
+
+        if mime in ("image/heic", "image/heif"):
+            try:
+                import pillow_heif  # noqa: F401
+                pillow_heif.register_heif_opener()
+            except ImportError:
+                raise HTTPException(
+                    415,
+                    "Foto em HEIC (formato do iPhone) e o servidor ainda não "
+                    "sabe converter. No iPhone: Ajustes > Câmera > Formatos > "
+                    "Mais Compatível, ou mande a foto pela galeria.",
+                )
+
+        img = Image.open(_io.BytesIO(conteudo))
+        # EXIF de orientação: sem isso a foto do celular chega deitada.
+        try:
+            from PIL import ImageOps
+            img = ImageOps.exif_transpose(img)
+        except Exception:  # noqa: BLE001
+            pass
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.thumbnail((2000, 2000))
+
+        buf = _io.BytesIO()
+        qualidade = 85
+        img.save(buf, format="JPEG", quality=qualidade, optimize=True)
+        # Ainda grande? Baixa a qualidade por passos, não a resolução.
+        while buf.tell() > LIMITES_MIDIA["imagem"] and qualidade > 45:
+            qualidade -= 10
+            buf = _io.BytesIO()
+            img.save(buf, format="JPEG", quality=qualidade, optimize=True)
+
+        base = (nome or "foto").rsplit(".", 1)[0]
+        logger.info(
+            "Imagem convertida: %s %d KB -> JPEG %d KB (q=%d)",
+            mime, len(conteudo) // 1024, buf.tell() // 1024, qualidade,
+        )
+        return buf.getvalue(), "image/jpeg", f"{base}.jpg"
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.error("Falha ao converter a imagem: %s", e)
+        raise HTTPException(422, "Não consegui preparar essa imagem para envio.")
+
+
+def _miniatura(conteudo: bytes, mime: str) -> Optional[str]:
+    """
+    Miniatura em data URI, para o painel mostrar o que foi enviado.
+
+    O arquivo original sai do disco assim que a Meta confirma o upload —
+    ela guarda a cópia por 30 dias e é de lá que o cliente baixa. Mas sem
+    nenhum resquício aqui, o histórico da conversa viraria um balão vazio
+    quando alguém fosse revisar o atendimento dias depois.
+
+    São poucos KB por mensagem, guardados no próprio documento: não cria
+    arquivo, não cria pasta para limpar, não vaza nada para a internet.
+    """
+    if mime not in {"image/jpeg", "image/png"}:
+        return None
+    try:
+        import base64, io as _io
+        from PIL import Image
+
+        img = Image.open(_io.BytesIO(conteudo))
+        img.thumbnail((LADO_MINIATURA, LADO_MINIATURA))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buf = _io.BytesIO()
+        img.save(buf, format="JPEG", quality=MINIATURA_QUALIDADE, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception as e:  # noqa: BLE001
+        # Miniatura é conforto, não requisito: o envio não pode falhar por ela.
+        logger.warning("Não consegui gerar a miniatura: %s", e)
+        return None
+
+
+@router.post("/sessoes/{session_id}/anexar")
+async def anexar_arquivo(
+    session_id: str,
+    arquivo: UploadFile = File(...),
+    legenda: str = Form(""),
+    atendente_nome: str = Form("Atendente"),
+    atendente_perfil: str = Form(""),
+):
+    """
+    Recebe o arquivo do painel, manda para o cliente e NÃO guarda o original.
+
+    O caminho inteiro numa chamada só: o painel faz um POST multipart e
+    pronto. Antes só existia `/enviar-midia`, que exigia a mídia já
+    hospedada numa URL pública — ou seja, o painel não tinha como enviar
+    uma foto tirada na hora.
+
+    Ordem das coisas, e o porquê:
+      1. valida tipo e tamanho AQUI, para o atendente ver o motivo;
+      2. barra fora da janela de 24h, antes de gastar upload;
+      3. sobe para a Meta e recebe o media_id (ela guarda 30 dias);
+      4. envia ao cliente usando o id;
+      5. guarda só a miniatura no histórico;
+      6. o conteúdo original morre com o fim desta função — nunca toca o
+         disco e nunca vai parar numa URL pública.
+    """
+    await _barrar_fora_da_janela(session_id)
+
+    conteudo = await arquivo.read()
+    if not conteudo:
+        raise HTTPException(400, "Arquivo vazio.")
+
+    mime = (arquivo.content_type or "").split(";")[0].strip().lower()
+    tipo = _tipo_por_mime(mime)
+    if not tipo:
+        raise HTTPException(
+            415,
+            f"O WhatsApp não aceita '{mime or 'tipo desconhecido'}'. "
+            "Use JPG ou PNG para imagem, PDF ou Office para documento, "
+            "MP4 para vídeo.",
+        )
+
+    nome_arquivo = arquivo.filename or "arquivo"
+    if tipo == "imagem":
+        conteudo, mime, nome_arquivo = _normalizar_imagem(conteudo, mime, nome_arquivo)
+
+    teto = LIMITES_MIDIA[tipo]
+    if len(conteudo) > teto:
+        raise HTTPException(
+            413,
+            f"Arquivo de {len(conteudo) / 1048576:.1f} MB. "
+            f"O limite do WhatsApp para {tipo} é {teto // 1048576} MB.",
+        )
+
+    sessao = await db.db.sessoes.find_one({"_id": ObjectId(session_id)})
+    if not sessao:
+        raise HTTPException(404, "Sessão não encontrada")
+
+    if sessao.get("is_group"):
+        destino = sessao.get("identificador")
+    else:
+        contato = await db.db.contatos.find_one({"_id": ObjectId(sessao["contato_id"])})
+        if not contato:
+            raise HTTPException(404, "Contato não encontrado")
+        destino = contato["telefone"]
+
+    from app.core.canal import api_por_sessao_id
+
+    whatsapp = await api_por_sessao_id(session_id)
+
+    # Upload só existe na Cloud API. No canal antigo não há para onde subir.
+    if not hasattr(whatsapp, "upload_midia"):
+        raise HTTPException(
+            501,
+            "Esta conversa está num canal que não aceita upload de arquivo.",
+        )
+
+    media_id = await whatsapp.upload_midia(conteudo, mime, nome_arquivo)
+    if not media_id:
+        raise HTTPException(502, "A Meta recusou o upload do arquivo.")
+
+    nome = nome_arquivo
+    if tipo == "imagem":
+        ok = await whatsapp.send_image(destino, media_id, legenda)
+    elif tipo == "documento":
+        ok = await whatsapp.send_document(destino, media_id, nome, legenda)
+    elif tipo == "video":
+        ok = await whatsapp.send_video(destino, media_id, legenda)
+    else:
+        ok = await whatsapp.send_audio(destino, media_id)
+
+    if not ok:
+        raise HTTPException(502, "Upload deu certo, mas a Meta recusou o envio.")
+
+    await db.db.mensagens.insert_one({
+        "sessao_id": session_id,
+        "contato_id": sessao["contato_id"],
+        "direcao": "enviada",
+        "sender": "human",
+        "tipo": tipo,
+        "conteudo": legenda or f"{tipo.capitalize()} enviado",
+        "data_hora": now_utc(),
+        "respondida": True,
+        "atendente": atendente_nome,
+        "atendente_perfil": atendente_perfil or None,
+        "file_name": nome,
+        "file_mime": mime,
+        "file_bytes": len(conteudo),
+        "meta_media_id": media_id,
+        "miniatura": _miniatura(conteudo, mime),
+    })
+
+    await SessaoService().registrar_resposta_atendente(session_id)
+    logger.info(
+        "Anexo enviado por %s na sessão %s: %s (%s, %d KB) media_id=%s",
+        atendente_nome, session_id, nome, mime, len(conteudo) // 1024, media_id,
+    )
+    return {"sucesso": True, "tipo": tipo, "media_id": media_id, "nome": nome}
+
 
 # ============================================
 # FINALIZAR SESSÃO

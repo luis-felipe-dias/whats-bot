@@ -715,13 +715,16 @@ async def buscar_produto(termo: str, limite: int = MAX_OPCOES) -> Dict[str, Any]
             instrucao = (
                 "Ofereça no máximo 3 dessas opções, da mais barata para a mais "
                 "cara, e diga que há outras se `tem_mais` for verdadeiro. Use "
-                "São TRÊS opções, de propósito: a mais em conta, a "
-                "RECOMENDADA (a do meio) e a mais completa. Mostre as três, "
-                "da mais barata para a mais cara, e diga qual você indica e "
-                "por quê — a do meio, salvo quando o cliente já disse que "
-                "quer o mais barato ou o melhor. Com três a pessoa escolhe; "
-                "com uma lista ela adia. Só fale um valor depois de "
-                "confirmar com confirmar_preco_estoque."
+                "ANTES DE ESCREVER: chame confirmar_preco_estoque para os "
+                "códigos " + ", ".join(str(o["codigo"]) for o in opcoes) + ", "
+                "um por vez. O preço que vem aqui é do espelho local e NÃO "
+                "pode ser dito ao cliente — serve só para você saber a ordem "
+                "de grandeza. O valor que vale é o que o Olist devolver.\n"
+                "Depois disso, mostre as TRÊS opções: a mais em conta, a "
+                "RECOMENDADA (a do meio) e a mais completa, da mais barata "
+                "para a mais cara, dizendo qual você indica e por quê — a do "
+                "meio, salvo quando o cliente já disse que quer o mais barato "
+                "ou o melhor. Com três a pessoa escolhe; com uma lista ela adia."
                 + alerta_atributo
             )
 

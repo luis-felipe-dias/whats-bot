@@ -126,9 +126,62 @@ class MetaCloudAPI:
         payload["text"] = {"body": mensagem, "preview_url": True}
         return await self._post(payload)
 
+    async def upload_midia(
+        self, conteudo: bytes, mime: str, filename: str
+    ) -> Optional[str]:
+        """
+        Sobe o arquivo para a Meta e devolve o `media_id`.
+
+        POR QUE UPLOAD E NÃO LINK (03/12/2026)
+
+        Enviar por `link` obriga o arquivo a estar numa URL pública no
+        instante do envio: a Meta vai lá buscar. Isso significa deixar foto
+        de cliente exposta na internet e não poder apagar nada até ter
+        certeza de que a Meta baixou.
+
+        Com upload, a Meta guarda a cópia por 30 DIAS e devolve um id. O
+        arquivo pode sair do nosso disco assim que esta função retornar, e
+        o mesmo id serve para reenviar quantas vezes quiser nesse período
+        — a mesma foto de produto atende vários clientes sem subir de novo.
+        """
+        if not self.token or not self.phone_number_id:
+            logger.error("Meta sem token ou phone_number_id — upload não acontece.")
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                r = await client.post(
+                    f"{self.base_url}/{self.phone_number_id}/media",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    data={"messaging_product": "whatsapp", "type": mime},
+                    files={"file": (filename, conteudo, mime)},
+                )
+            if r.status_code == 200:
+                media_id = (r.json() or {}).get("id")
+                logger.info("Mídia enviada à Meta: %s (%s, %d bytes)",
+                            media_id, mime, len(conteudo))
+                return media_id
+            logger.error("❌ Meta recusou o upload (%s): %s",
+                         r.status_code, r.text[:250])
+        except Exception as e:  # noqa: BLE001
+            logger.error("❌ Falha no upload de mídia: %s", e)
+        return None
+
+    def _midia(self, url_ou_id: str) -> dict:
+        """
+        Monta o bloco de mídia aceitando as duas formas.
+
+        O `media_id` da Meta é numérico e longo; URL tem esquema. Isso
+        deixa os métodos de envio compatíveis com o que já existia (link)
+        enquanto o caminho novo (upload) passa a ser o padrão.
+        """
+        valor = str(url_ou_id or "")
+        if valor.startswith("http://") or valor.startswith("https://"):
+            return {"link": valor}
+        return {"id": valor}
+
     async def send_image(self, telefone: str, url: str, caption: str = "", **_) -> Optional[dict]:
         payload = self._base(telefone, "image")
-        payload["image"] = {"link": url}
+        payload["image"] = self._midia(url)
         if caption:
             payload["image"]["caption"] = caption
         return await self._post(payload)
@@ -137,19 +190,19 @@ class MetaCloudAPI:
         self, telefone: str, url: str, filename: str = "documento.pdf", caption: str = "", **_
     ) -> Optional[dict]:
         payload = self._base(telefone, "document")
-        payload["document"] = {"link": url, "filename": filename}
+        payload["document"] = {**self._midia(url), "filename": filename}
         if caption:
             payload["document"]["caption"] = caption
         return await self._post(payload)
 
     async def send_audio(self, telefone: str, url: str, **_) -> Optional[dict]:
         payload = self._base(telefone, "audio")
-        payload["audio"] = {"link": url}
+        payload["audio"] = self._midia(url)
         return await self._post(payload)
 
     async def send_video(self, telefone: str, url: str, caption: str = "", **_) -> Optional[dict]:
         payload = self._base(telefone, "video")
-        payload["video"] = {"link": url}
+        payload["video"] = self._midia(url)
         if caption:
             payload["video"]["caption"] = caption
         return await self._post(payload)

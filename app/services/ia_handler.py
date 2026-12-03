@@ -1120,6 +1120,9 @@ async def ia_responder(
     consultas = 0
     buscas = 0
     usou_ferramenta_de_preco = False
+    # Códigos que a busca já trouxe. Servem para a trava de preço dizer
+    # exatamente o que chamar, em vez de só reclamar.
+    codigos_a_confirmar: List[str] = []
     passar_para_humano: Optional[str] = None
 
     # ---------------- Escalonamento de modelo -------------------------- #
@@ -1199,7 +1202,10 @@ async def ia_responder(
 
     # Até 4 voltas: buscar -> confirmar -> redigir, com uma de folga.
     # Na ÚLTIMA volta as ferramentas saem da mesa: ver o bloco logo abaixo.
-    VOLTAS = 4
+    # 6, não 4 (02/12/2026): a jornada completa é buscar, confirmar o preço
+    # de três opções e então redigir. Em quatro voltas isso não cabe, e o
+    # que sobrava era a conversa indo para a fila sem resposta.
+    VOLTAS = 6
     for volta in range(VOLTAS):
         # ÚLTIMA CHANCE DE ESCREVER (02/12/2026).
         #
@@ -1213,16 +1219,32 @@ async def ia_responder(
         # ordem só: escreva com o que já tem. Quase sempre tem o
         # suficiente; o que faltava era parar de procurar.
         ferramentas = FERRAMENTAS
-        if volta == VOLTAS - 1:
-            ferramentas = []
+        if volta == VOLTAS - 2 and not usou_ferramenta_de_preco:
+            # Aviso antes do fim: ainda dá para chamar a ferramenta.
             mensagens.append({
                 "role": "system",
                 "content": (
-                    "Pare de usar ferramentas e RESPONDA AGORA, com o que "
-                    "você já tem nesta conversa. Se um preço veio do espelho, "
-                    "diga o valor e avise que confirma. Se faltou algo, diga o "
-                    "que sabe e pergunte o que falta. Só não deixe o cliente "
-                    "sem resposta."
+                    "Esta é sua ÚLTIMA chance de chamar confirmar_preco_estoque. "
+                    "Na próxima volta você não terá mais ferramentas e terá de "
+                    "responder sem citar valor nenhum."
+                ),
+            })
+        if volta == VOLTAS - 1:
+            ferramentas = []
+            # Sem ferramenta e sem preço: a trava de preço bloquearia o texto
+            # e a volta seria perdida, que foi como a conversa morria antes.
+            # Aqui a instrução já exclui o preço, então não há o que bloquear.
+            sem_preco = "" if usou_ferramenta_de_preco else (
+                " NÃO escreva valor nenhum, nem 'R$' nem 'reais': você não "
+                "confirmou preço nesta conversa. Diga que tem o produto e que "
+                "vai confirmar o valor, e siga para a próxima pergunta."
+            )
+            mensagens.append({
+                "role": "system",
+                "content": (
+                    "Pare de usar ferramentas e RESPONDA AGORA, com o que você "
+                    "já tem nesta conversa." + sem_preco +
+                    " Só não deixe o cliente sem resposta."
                 ),
             })
         resposta = await openai_client.conversar(mensagens, ferramentas, modelo=modelo_atual)
@@ -1238,12 +1260,44 @@ async def ia_responder(
             # Se a resposta cita valor e nenhuma ferramenta de preço foi
             # usada nesta conversa, o modelo inventou. Não sai.
             if ("R$" in texto or "reais" in texto.lower()) and not usou_ferramenta_de_preco:
-                logger.warning("IA tentou falar preço sem consultar o ERP. Resposta bloqueada.")
+                # A TRAVA ESTAVA VIRANDO LAÇO (02/12/2026).
+                #
+                # `buscar_produto` devolve o preço junto com o produto. Para
+                # o modelo, o dado já está na mão: ele escreve "R$ 1,50" e
+                # não vê motivo para chamar outra ferramenta. A trava então
+                # bloqueava, ele reescrevia com o preço de novo, e as quatro
+                # voltas acabavam — a conversa caía na equipe como "IA não
+                # concluiu a resposta".
+                #
+                # O log de hoje mostrou isso três vezes seguidas, com ZERO
+                # chamadas ao Olist em toda a noite: ela buscava, escrevia o
+                # preço do espelho, batia na trava e desistia.
+                #
+                # A trava continua — preço vem do Olist, não do espelho —
+                # mas agora ela DIZ O QUE FAZER, com os códigos na mão.
+                if codigos_a_confirmar:
+                    pedido = (
+                        "Chame confirmar_preco_estoque AGORA para estes códigos, "
+                        "um por vez: " + ", ".join(codigos_a_confirmar[:3]) + ". "
+                        "Só depois escreva a resposta com os valores."
+                    )
+                else:
+                    pedido = (
+                        "Chame buscar_produto e depois confirmar_preco_estoque "
+                        "com o código que vier, antes de falar qualquer valor."
+                    )
+                logger.warning(
+                    "IA tentou falar preço sem consultar o ERP (volta %d/%d). %s",
+                    volta + 1, VOLTAS, "Pedindo a ferramenta." ,
+                )
+                mensagens.append({"role": "assistant", "content": texto})
                 mensagens.append({
                     "role": "system",
                     "content": (
                         "Você citou um valor sem chamar confirmar_preco_estoque. "
-                        "Chame a ferramenta agora ou responda sem mencionar preço."
+                        "O preço que veio da busca NÃO pode ser dito ao cliente: "
+                        "ele é do espelho local, e o valor que vale é o do Olist. "
+                        + pedido
                     ),
                 })
                 continue
@@ -1430,6 +1484,10 @@ async def ia_responder(
                                               "cliente a marca ou o tipo exato."}
                 else:
                     resultado = await ia_catalogo.buscar_produto(args.get("termo", ""))
+                    for _o in (resultado.get("opcoes") or []):
+                        _c = str(_o.get("codigo") or "")
+                        if _c and _c not in codigos_a_confirmar:
+                            codigos_a_confirmar.append(_c)
 
             elif nome_f == "confirmar_preco_estoque":
                 # O teto mora DENTRO deste ramo (corrigido em 30/11/2026).
