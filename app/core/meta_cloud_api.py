@@ -108,20 +108,47 @@ class MetaCloudAPI:
             logger.error("❌ Falha no envio: %s", e)
             return None
 
-    def _base(self, telefone: str, tipo: str) -> Dict[str, Any]:
-        return {
+    def _base(self, telefone: str, tipo: str, responder_a: str = None) -> Dict[str, Any]:
+        payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
             "to": self._normalizar(telefone),
             "type": tipo,
         }
+        # CITAÇÃO (04/12/2026)
+        #
+        # `context` faz a mensagem chegar no WhatsApp do cliente grudada
+        # na mensagem citada, igual ao "responder" do aplicativo.
+        #
+        # Cuidado: se o wamid não existir, já tiver expirado ou for de
+        # outra conversa, a Meta RECUSA a mensagem inteira (erro 131009)
+        # em vez de só ignorar a citação. Por isso quem chama só manda
+        # wamid que saiu do nosso próprio histórico — nunca um id digitado
+        # ou vindo de fora.
+        if responder_a:
+            payload["context"] = {"message_id": responder_a}
+        return payload
+
+    @staticmethod
+    def wamid(resposta: Optional[dict]) -> Optional[str]:
+        """
+        Puxa o id que a Meta deu para a mensagem que acabamos de enviar.
+
+        Sem guardar isso, quando o cliente responde a uma mensagem NOSSA
+        o `context.id` que volta no webhook não casa com nada no banco e
+        o painel não consegue mostrar o que foi citado.
+        """
+        try:
+            return ((resposta or {}).get("messages") or [{}])[0].get("id")
+        except Exception:
+            return None
 
     # ------------------------------------------------------------------ #
     # Envio
     # ------------------------------------------------------------------ #
 
-    async def send_text(self, telefone: str, mensagem: str, **_) -> Optional[dict]:
-        payload = self._base(telefone, "text")
+    async def send_text(self, telefone: str, mensagem: str, responder_a: str = None, **_) -> Optional[dict]:
+        payload = self._base(telefone, "text", responder_a)
         # preview_url ligado: o cliente vê a miniatura do link do site.
         payload["text"] = {"body": mensagem, "preview_url": True}
         return await self._post(payload)
@@ -179,17 +206,18 @@ class MetaCloudAPI:
             return {"link": valor}
         return {"id": valor}
 
-    async def send_image(self, telefone: str, url: str, caption: str = "", **_) -> Optional[dict]:
-        payload = self._base(telefone, "image")
+    async def send_image(self, telefone: str, url: str, caption: str = "", responder_a: str = None, **_) -> Optional[dict]:
+        payload = self._base(telefone, "image", responder_a)
         payload["image"] = self._midia(url)
         if caption:
             payload["image"]["caption"] = caption
         return await self._post(payload)
 
     async def send_document(
-        self, telefone: str, url: str, filename: str = "documento.pdf", caption: str = "", **_
+        self, telefone: str, url: str, filename: str = "documento.pdf", caption: str = "",
+        responder_a: str = None, **_
     ) -> Optional[dict]:
-        payload = self._base(telefone, "document")
+        payload = self._base(telefone, "document", responder_a)
         payload["document"] = {**self._midia(url), "filename": filename}
         if caption:
             payload["document"]["caption"] = caption

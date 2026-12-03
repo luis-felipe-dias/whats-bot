@@ -361,6 +361,10 @@ class SessaoService:
                     # De qual atendimento esta mensagem veio. O painel usa
                     # para desenhar a linha que separa um do outro.
                     "sessao_id": msg.get("sessao_id"),
+                    # wamid da mensagem no WhatsApp. É o que o painel
+                    # devolve quando o atendente clica em "Responder":
+                    # sem ele, só dá para citar de um lado.
+                    "message_id": msg.get("message_id"),
                 }
 
                 # QUEM RESPONDEU, mensagem a mensagem (03/12/2026).
@@ -417,6 +421,7 @@ class SessaoService:
         mensagem: str,
         atendente_nome: str = "Atendente",
         atendente_perfil: str = None,
+        responder_a: str = None,
     ):
         try:
             logger.info(f"📤 Enviando mensagem humana para sessão: {sessao_id}")
@@ -466,7 +471,12 @@ class SessaoService:
             from app.core.canal import api_de, canal_de
 
             whatsapp = api_de(sessao=sessao)
-            sucesso = await whatsapp.send_text(telefone_destino, mensagem)
+            # `responder_a` é o wamid da mensagem citada. Vai como kwarg
+            # porque o canal antigo (Z-API) não sabe citar e simplesmente
+            # ignora o argumento.
+            sucesso = await whatsapp.send_text(
+                telefone_destino, mensagem, responder_a=responder_a
+            )
 
             if not sucesso:
                 logger.error(
@@ -491,6 +501,29 @@ class SessaoService:
                 # Nunca entra no texto que vai ao cliente.
                 "atendente_perfil": atendente_perfil,
             }
+
+            # CITAÇÃO (04/12/2026)
+            #
+            # Guardamos o wamid da própria mensagem para que, se o cliente
+            # responder a ela depois, o webhook consiga casar o context.id
+            # e o painel mostre o trecho certo. E guardamos a referência da
+            # mensagem citada para desenhar a citação do nosso lado também —
+            # senão o atendente vê no WhatsApp do cliente uma conversa que
+            # o painel não reproduz.
+            if isinstance(sucesso, dict):
+                wamid = ((sucesso.get("messages") or [{}])[0] or {}).get("id")
+                if wamid:
+                    mensagem_data["message_id"] = wamid
+
+            if responder_a:
+                mensagem_data["reference_message_id"] = responder_a
+                try:
+                    citada = await db.db.mensagens.find_one({"message_id": responder_a})
+                    if citada:
+                        mensagem_data["reference_preview"] = (citada.get("conteudo") or "")[:120]
+                except Exception:  # noqa: BLE001
+                    pass
+
             await db.db.mensagens.insert_one(mensagem_data)
             logger.info(f"✅ Mensagem do atendente salva no histórico")
 

@@ -56,18 +56,18 @@ class WhatsAppAPI:
             return telefone
         return self._clean_phone_number(telefone)
 
-    async def send_text(self, telefone: str, texto: str) -> bool:
+    async def send_text(self, telefone: str, texto: str, **_) -> bool:
         """Envia mensagem de texto (suporta grupos e individuais)"""
         telefone_clean = self._telefone_para_envio(telefone)
         payload = {"phone": telefone_clean, "message": texto}
         return await self._post("send-text", payload, f"texto para {telefone_clean}")
 
-    async def send_image(self, telefone: str, image_url: str, caption: str = "") -> bool:
+    async def send_image(self, telefone: str, image_url: str, caption: str = "", **_) -> bool:
         telefone_clean = self._telefone_para_envio(telefone)
         payload = {"phone": telefone_clean, "image": image_url, "caption": caption}
         return await self._post("send-image", payload, f"imagem para {telefone_clean}")
 
-    async def send_document(self, telefone: str, document_url: str, filename: str = "documento.pdf", caption: str = "") -> bool:
+    async def send_document(self, telefone: str, document_url: str, filename: str = "documento.pdf", caption: str = "", **_) -> bool:
         telefone_clean = self._telefone_para_envio(telefone)
         payload = {"phone": telefone_clean, "document": document_url, "filename": filename, "caption": caption}
         return await self._post("send-document", payload, f"documento para {telefone_clean}")

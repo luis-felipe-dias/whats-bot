@@ -148,6 +148,19 @@ async def _tratar_mensagens(valor: Dict[str, Any], background_tasks: BackgroundT
 
         texto, tipo, url, arquivo, mime, legenda = _traduzir(msg)
 
+        # CITAÇÃO (04/12/2026)
+        #
+        # Quando o cliente usa o "responder" do WhatsApp, a Meta manda o
+        # wamid da mensagem citada em `context.id`. É exatamente o campo
+        # que o painel já sabia desenhar (reference_preview, herdado da
+        # Z-API) — só que ninguém lia daqui, então toda citação vinda da
+        # Cloud API chegava como mensagem solta e o atendente ficava sem
+        # saber a que o cliente estava respondendo.
+        #
+        # Encaminhada vem como context: {"forwarded": true} SEM id, então
+        # o .get já devolve None sozinho — nada a tratar.
+        citada = (msg.get("context") or {}).get("id")
+
         if not texto and not url:
             continue
 
@@ -177,6 +190,7 @@ async def _tratar_mensagens(valor: Dict[str, Any], background_tasks: BackgroundT
             # o canal virar is_status_reply e a resposta sair pela Z-API,
             # num canal que não alcança o cliente.
             canal="meta",
+            reference_message_id=citada,
         )
 
 

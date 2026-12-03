@@ -986,21 +986,44 @@ FERRAMENTAS = [
 # Canal de saída
 # ---------------------------------------------------------------------- #
 
-async def _enviar(telefone: str, texto: str, botoes: Optional[List[str]] = None) -> bool:
+async def _enviar(telefone: str, texto: str, botoes: Optional[List[str]] = None) -> Optional[str]:
     """
     Escolhe o canal pelo IA_CANAL. No MVP é "meta" (número de teste), e a
     produção segue na Z-API sem saber que esta faixa existe.
+
+    DEVOLVE O ID DA MENSAGEM (04/12/2026), não mais True/False.
+
+    Todo mundo que chama isto só testa a verdade do retorno, então a troca
+    é compatível. O ganho: guardando o wamid da fala da Peper, quando o
+    cliente usa o "responder" do WhatsApp em cima dela o webhook consegue
+    casar o context.id com a mensagem certa e o painel mostra o trecho
+    citado. Sem o id, a citação chegava em branco.
+
+    Canal antigo (Z-API) não devolve id nenhum: entra o rótulo "enviado",
+    que é verdadeiro para o if e nunca vai casar com um wamid de verdade.
     """
     from app.core.canal import api_por_telefone
     api = await api_por_telefone(telefone)
 
     if botoes:
-        return bool(await api.send_interactive(telefone, texto, botoes))
-    return bool(await api.send_text(telefone, texto))
+        resposta = await api.send_interactive(telefone, texto, botoes)
+    else:
+        resposta = await api.send_text(telefone, texto)
+
+    if not resposta:
+        return None
+    if isinstance(resposta, dict):
+        try:
+            return ((resposta.get("messages") or [{}])[0].get("id")) or "enviado"
+        except Exception:  # noqa: BLE001
+            return "enviado"
+    return "enviado"
 
 
-async def _registrar_resposta(sessao_id: str, contato_id: str, texto: str) -> None:
-    await db.db.mensagens.insert_one({
+async def _registrar_resposta(
+    sessao_id: str, contato_id: str, texto: str, message_id: str = None
+) -> None:
+    registro = {
         "sessao_id": sessao_id,
         "contato_id": str(contato_id),
         "direcao": "enviada",
@@ -1010,7 +1033,12 @@ async def _registrar_resposta(sessao_id: str, contato_id: str, texto: str) -> No
         "data_hora": now_utc(),
         "respondida": True,
         "metadata": {"origem": "ia", "modelo": settings.openai_model},
-    })
+    }
+    # Só guarda id de verdade: o "enviado" da Z-API serviria apenas para
+    # dar falso positivo na hora de procurar a mensagem citada.
+    if message_id and message_id.startswith("wamid."):
+        registro["message_id"] = message_id
+    await db.db.mensagens.insert_one(registro)
 
 
 # ---------------------------------------------------------------------- #
@@ -1060,8 +1088,9 @@ async def ia_responder(
     # mesma. Gastar token e arriscar alucinação nisso não faz sentido.
     if tipo in ("imagem", "documento"):
         texto = "Recebi seu arquivo! 💙 Me diz uma coisa: é currículo ou é pra impressão?"
-        if await _enviar(telefone, texto, ["📄 Currículo", "🖨️ Impressão"]):
-            await _registrar_resposta(sessao_id, contato_id, texto)
+        enviada = await _enviar(telefone, texto, ["📄 Currículo", "🖨️ Impressão"])
+        if enviada:
+            await _registrar_resposta(sessao_id, contato_id, texto, enviada)
         return
 
     # ---- Áudio: transcreve e segue na mesma faixa.
@@ -1070,8 +1099,9 @@ async def ia_responder(
         transcrito = await openai_client.transcrever(audio) if audio else ""
         if not transcrito:
             texto = "Não consegui ouvir seu áudio direito 💙 pode me escrever?"
-            if await _enviar(telefone, texto):
-                await _registrar_resposta(sessao_id, contato_id, texto)
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
             return
         mensagem = transcrito
         # Guarda a transcrição na própria mensagem de áudio: o atendente
@@ -1396,8 +1426,9 @@ async def ia_responder(
 
                 texto = exame["texto"]
 
-            if await _enviar(telefone, texto):
-                await _registrar_resposta(sessao_id, contato_id, texto)
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
                 # Resolveu sem humano: vira candidato a conhecimento.
                 # Enfileirar agora é o que torna a curadoria possível depois —
                 # sem registro, não há o que revisar amanhã.
@@ -1649,8 +1680,9 @@ async def _transferir(
     elif posicao > 1:
         texto = f"{abertura} Tem {posicao} pessoas na frente, então pode levar um pouquinho."
 
-    if await _enviar(telefone, texto):
-        await _registrar_resposta(sessao_id, contato_id, texto)
+    enviada = await _enviar(telefone, texto)
+    if enviada:
+        await _registrar_resposta(sessao_id, contato_id, texto, enviada)
 
 
 # ---------------------------------------------------------------------- #

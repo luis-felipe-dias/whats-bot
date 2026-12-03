@@ -46,6 +46,9 @@ class MensagemRequest(BaseModel):
     # SÓ no histórico interno — nunca vai para o cliente. Ver o comentário
     # em get_historico_sessao.
     atendente_perfil: Optional[str] = None
+    # wamid da mensagem que o atendente está respondendo. Opcional: sem
+    # ele a mensagem sai solta, como sempre saiu.
+    responder_a: Optional[str] = None
 
 class MensagemMidiaRequest(BaseModel):
     tipo_midia: str
@@ -333,6 +336,7 @@ async def enviar_mensagem_humana(session_id: str, request: MensagemRequest):
             request.mensagem,
             request.atendente_nome,
             request.atendente_perfil,
+            responder_a=request.responder_a,
         )
         # Antes: sempre retornava 200 mesmo quando o WhatsApp recusou o envio
         # (result["success"] = False), e o painel tratava qualquer resposta
