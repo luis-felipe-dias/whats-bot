@@ -303,10 +303,45 @@ class SessaoService:
             return []
     
     async def get_historico_sessao(self, sessao_id: str):
+        """
+        Histórico do CONTATO, não só desta sessão.
+
+        03/12/2026, decisão do Pablo: quando o atendente finaliza e o
+        cliente escreve de novo, nasce uma sessão nova — é assim que as
+        métricas por atendimento e a etiqueta de resultado do POP
+        funcionam. Mas na TELA isso aparecia como se fosse outra pessoa:
+        a mesma Luís virava duas conversas na lista, e o atendente perdia
+        o que tinha sido combinado meia hora antes.
+
+        Agora a sessão continua sendo a unidade de medida, e a tela mostra
+        a conversa inteira em ordem. Cada mensagem leva `sessao_id`, então
+        o painel sabe onde um atendimento acabou e outro começou.
+        """
         try:
-            mensagens = await db.db.mensagens.find({
-                "sessao_id": sessao_id
-            }).sort("data_hora", 1).to_list(length=None)
+            sessao = None
+            try:
+                consulta = (
+                    {"_id": ObjectId(sessao_id)}
+                    if len(str(sessao_id)) == 24 else {"_id": sessao_id}
+                )
+                sessao = await db.db.sessoes.find_one(consulta)
+            except Exception:  # noqa: BLE001
+                sessao = None
+
+            contato_id = (sessao or {}).get("contato_id")
+            if contato_id:
+                irmas = await db.db.sessoes.find(
+                    {"contato_id": contato_id}, {"_id": 1}
+                ).to_list(length=None)
+                ids = [str(s["_id"]) for s in irmas] or [sessao_id]
+                filtro = {"sessao_id": {"$in": ids}}
+            else:
+                # Sem contato (sessão sumiu, id inválido): comporta-se como antes.
+                filtro = {"sessao_id": sessao_id}
+
+            mensagens = await db.db.mensagens.find(filtro).sort(
+                "data_hora", 1
+            ).to_list(length=None)
             
             resultado = []
             for msg in mensagens:
@@ -322,7 +357,10 @@ class SessaoService:
                     "message": msg.get("conteudo"),
                     "timestamp": format_iso_brasilia(msg.get("data_hora")),
                     "type": msg.get("tipo", "texto"),
-                    "respondida": msg.get("respondida", False)
+                    "respondida": msg.get("respondida", False),
+                    # De qual atendimento esta mensagem veio. O painel usa
+                    # para desenhar a linha que separa um do outro.
+                    "sessao_id": msg.get("sessao_id"),
                 }
 
                 # QUEM RESPONDEU, mensagem a mensagem (03/12/2026).
@@ -471,8 +509,37 @@ class SessaoService:
             logger.error(traceback.format_exc())
             return {"success": False, "error": str(e)}
     
-    async def finalizar_sessao(self, sessao_id: str):
+    # Despedida oficial do POP de Atendimento Online (01/12/2026).
+    DESPEDIDA = (
+        "Obrigada pela visita! Leva um abraço pra família e volta sempre."
+    )
+
+    async def finalizar_sessao(self, sessao_id: str, despedir: bool = True):
+        """
+        Encerra o atendimento e se despede do cliente.
+
+        03/12/2026: antes o botão só mudava o status. Para o cliente, a
+        conversa simplesmente parava — ele ficava esperando resposta de
+        alguém que já tinha considerado o assunto resolvido.
+
+        A despedida sai ANTES de marcar como finalizada, porque depois
+        disso a sessão não é mais a ativa do contato e o envio teria de
+        caçar o telefone por outro caminho. Se o envio falhar, a sessão
+        fecha do mesmo jeito: o botão é do atendente e não pode travar
+        por causa do WhatsApp.
+        """
         try:
+            if despedir:
+                try:
+                    await self.enviar_mensagem_humana(
+                        sessao_id, self.DESPEDIDA, "Peper",
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(
+                        "Não consegui mandar a despedida da sessão %s: %s",
+                        sessao_id, e,
+                    )
+
             await self.atualizar_sessao(sessao_id, {
                 "status": "finalizada",
                 "data_fim": now_utc()
