@@ -20,6 +20,7 @@ Escopo do MVP, de propósito curto:
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone as _tz
 from typing import Any, Dict, List, Optional
 
@@ -619,9 +620,13 @@ Quando não sabe
   ERRADO: "Acho que sim."
 
 Entrega — o jeito certo é humano, não manual de procedimento
-  CERTO:  "Entregamos sim! Aqui em Manhuaçu sai por R$ 12,99, e acima de
-           R$ 149,99 é por nossa conta. Me diz o que você quer levar que
-           eu já vejo quanto fica."
+  CERTO:  "Entregamos sim! Aqui em Manhuaçu, acima de R$ 149,99 a entrega
+           é por nossa conta — abaixo disso o frete fica entre R$ 6,49 e
+           R$ 12,99, conforme o valor do pedido. Me diz o que você quer
+           levar que eu já vejo quanto fica."
+           (o primeiro número é o BENEFÍCIO, não o custo: quem ouve
+           "R$ 12,99" primeiro guarda o gasto; quem ouve "por nossa conta"
+           primeiro guarda a meta — e é a meta que sobe o pedido)
   ERRADO: "Sim, fazemos entrega! Em Manhuaçu, a entrega é por motoboy
            terceirizado. Para outras cidades, usamos transportadoras
            parceiras." (isso é texto de manual: longo, frio, sem valor e
@@ -860,6 +865,16 @@ TRANSFIRA quando:
   não seja produto nem serviço.
 Avise em uma linha que já está passando para a equipe.
 
+AO TRANSFERIR, DIGA A ÁREA no campo `area`. É ela que decide quem na loja
+recebe a conversa, e errar isso faz o cliente esperar a pessoa errada:
+- comercial: venda, preço, orçamento, produto, lista escolar, atacado.
+- financeiro: pagamento, boleto, pix, nota fiscal, CNPJ, cobrança, prazo.
+- ouvidoria: reclamação, troca, devolução, garantia, defeito, atraso.
+- tecnico: impressão, cópia, encadernação, plastificação.
+- rh: currículo e vaga. qualidade: elogio ou sugestão.
+Use `atendimento` só quando de fato nenhuma das outras serve — não como
+saída fácil.
+
 
 === 9. SIGILO =============================================================
 Nunca diga custo, margem, fornecedor, nome de outro cliente, quanto a loja
@@ -973,13 +988,59 @@ FERRAMENTAS = [
                     "motivo": {
                         "type": "string",
                         "description": "Resumo de uma linha do que o cliente precisa, para a equipe já chegar sabendo.",
+                    },
+                    "area": {
+                        "type": "string",
+                        "enum": [
+                            "comercial", "financeiro", "ouvidoria",
+                            "tecnico", "rh", "qualidade", "atendimento",
+                        ],
+                        "description": (
+                            "Quem na loja resolve isso. "
+                            "comercial = venda, orçamento, preço, produto, lista escolar, atacado. "
+                            "financeiro = pagamento, boleto, pix, nota fiscal, CNPJ, cobrança, prazo. "
+                            "ouvidoria = reclamação, troca, devolução, garantia, defeito, atraso. "
+                            "tecnico = impressão, cópia, encadernação, plastificação. "
+                            "rh = currículo e vaga. qualidade = elogio ou sugestão. "
+                            "atendimento = só quando nenhuma das outras serve."
+                        ),
                     }
                 },
-                "required": ["motivo"],
+                "required": ["motivo", "area"],
             },
         },
     },
 ]
+
+
+# Fim de frase de verdade: pontuação seguida de espaço ou de fim de texto.
+# O "seguida de" é o que impede o ponto de milhar de "R$ 1.199,99" passar
+# por fim de frase e a resposta ser cortada no meio de um preço.
+_FIM_DE_FRASE = re.compile(r"[.!?…](?=\s|$)")
+
+# Abaixo disso o que sobrou não é resposta, é toco.
+_MINIMO_APROVEITAVEL = 40
+
+
+def _aparar_truncada(texto: str) -> str:
+    """
+    A resposta bateu no teto de tokens e veio pela metade.
+
+    Melhor mandar MENOS e inteiro do que mais e quebrado: corta no último
+    fim de frase. Devolve vazio quando nem a primeira frase fechou — aí
+    quem chama pede uma resposta mais curta, em vez de entregar um toco
+    ao cliente.
+    """
+    texto = (texto or "").strip()
+    if not texto:
+        return ""
+
+    fins = list(_FIM_DE_FRASE.finditer(texto))
+    if not fins:
+        return ""
+
+    aparado = texto[: fins[-1].end()].strip()
+    return aparado if len(aparado) >= _MINIMO_APROVEITAVEL else ""
 
 
 # ---------------------------------------------------------------------- #
@@ -1150,10 +1211,19 @@ async def ia_responder(
     consultas = 0
     buscas = 0
     usou_ferramenta_de_preco = False
+    # Idem para frete. Separado de propósito: confirmar o preço de um
+    # caderno não autoriza falar de frete, e calcular frete não autoriza
+    # falar o preço do caderno.
+    usou_ferramenta_de_frete = False
     # Códigos que a busca já trouxe. Servem para a trava de preço dizer
     # exatamente o que chamar, em vez de só reclamar.
     codigos_a_confirmar: List[str] = []
     passar_para_humano: Optional[str] = None
+    # Área que a Peper declarou ao chamar `chamar_humano`. Pode ficar None:
+    # nem toda transferência passa por ela (falha técnica, filtro de
+    # palavras, pedido de foto). Nesses casos quem decide é o classificador
+    # por termos, em app/core/setores.py.
+    area_sugerida: Optional[str] = None
 
     # ---------------- Escalonamento de modelo -------------------------- #
     # O modelo padrão é pequeno e barato, e dá conta de 90% do balcão:
@@ -1286,10 +1356,54 @@ async def ia_responder(
         if not chamadas:
             texto = (resposta.get("content") or "").strip()
 
+            # FRASE CORTADA NÃO SAI (04/12/2026).
+            #
+            # O cliente de 03/12 recebeu "me diz o que você quer levar que
+            # eu já vejo qu" — a resposta bateu no teto de tokens e foi
+            # enviada mesmo assim, porque ninguém lia o finish_reason.
+            # Agora o cliente da OpenAI marca, e aqui a frase quebrada é
+            # aparada no último ponto final.
+            if resposta.get("_truncada"):
+                inteiro = _aparar_truncada(texto)
+                logger.warning(
+                    "Resposta cortada no teto: %d caracteres viraram %d.",
+                    len(texto), len(inteiro),
+                )
+                if inteiro:
+                    texto = inteiro
+                else:
+                    # Nem a primeira frase fechou. Pedir mais curto é
+                    # melhor que mandar um toco — e melhor que transferir,
+                    # que faz o cliente esperar gente por um problema nosso.
+                    mensagens.append({"role": "assistant", "content": texto})
+                    mensagens.append({
+                        "role": "system",
+                        "content": (
+                            "Sua resposta passou do tamanho e chegou cortada. "
+                            "Responda de novo, bem mais curta: vá direto ao "
+                            "ponto e faça UMA pergunta só no fim."
+                        ),
+                    })
+                    continue
+
             # TRAVA DE PREÇO — a parte que protege o caixa.
             # Se a resposta cita valor e nenhuma ferramenta de preço foi
             # usada nesta conversa, o modelo inventou. Não sai.
-            if ("R$" in texto or "reais" in texto.lower()) and not usou_ferramenta_de_preco:
+            # O VALOR É DE FRETE? (04/12/2026)
+            #
+            # A trava existe para impedir preço de produto inventado. Frete
+            # não é isso: os valores saem de app/core/frete.py, que é
+            # código. Barrá-los fazia a Peper responder "depende do valor
+            # total do pedido" a quem perguntou se há entrega — e era o
+            # prompt brigando com a trava, não ela sendo evasiva.
+            from app.core import frete as _frete
+            valor_e_de_frete = usou_ferramenta_de_frete or _frete.apenas_tabela(texto)
+
+            if (
+                ("R$" in texto or "reais" in texto.lower())
+                and not usou_ferramenta_de_preco
+                and not valor_e_de_frete
+            ):
                 # A TRAVA ESTAVA VIRANDO LAÇO (02/12/2026).
                 #
                 # `buscar_produto` devolve o preço junto com o produto. Para
@@ -1370,6 +1484,7 @@ async def ia_responder(
                     })
                     continue
                 passar_para_humano = "cliente quer ver foto do produto"
+                area_sugerida = "comercial"
                 break
 
             # FILTRO DE PALAVRAS — a rede embaixo do prompt.
@@ -1449,6 +1564,7 @@ async def ia_responder(
 
             if nome_f == "chamar_humano":
                 motivo = args.get("motivo") or "Cliente pediu atendente"
+                area_sugerida = args.get("area")
 
                 # SEGUNDA CHANCE antes de ocupar a equipe (30/11/2026).
                 #
@@ -1568,6 +1684,10 @@ async def ia_responder(
                 resultado = frete_mod.calcular(
                     args.get("total"), args.get("cidade") or None
                 )
+                # Libera a trava para os valores de frete desta resposta:
+                # eles saíram da tabela em código, não da cabeça do modelo.
+                if resultado.get("ok"):
+                    usou_ferramenta_de_frete = True
 
             else:
                 resultado = {"ok": False, "motivo": "ferramenta_desconhecida"}
@@ -1585,7 +1705,9 @@ async def ia_responder(
 
     # ---- Transferência para a equipe
     if passar_para_humano:
-        await _transferir(sessao_id, contato_id, telefone, passar_para_humano, nome)
+        await _transferir(
+            sessao_id, contato_id, telefone, passar_para_humano, nome, area_sugerida
+        )
 
 
 async def _posicao_na_fila(sessao_id: str) -> int:
@@ -1614,22 +1736,47 @@ async def _transferir(
     telefone: str,
     motivo: str,
     nome_cliente: Optional[str] = None,
+    area: Optional[str] = None,
 ) -> None:
+    from app.core import setores
     from app.services.fila_humana_service import FilaHumanaService
     from app.services.sessao_service import SessaoService
 
-    logger.info("IA transferindo sessão %s: %s", sessao_id, motivo)
+    # A ÁREA, enfim (04/12/2026).
+    #
+    # Antes isto era "atendimento" cravado, e por isso o filtro por setor
+    # do painel nunca separou nada. Agora: vale o que a Peper declarou e,
+    # na falta dela, os termos do que o cliente escreveu. Pegamos as
+    # últimas falas DO CLIENTE porque o motivo é um resumo de uma linha —
+    # a palavra que denuncia o assunto ("boleto", "veio quebrado") quase
+    # sempre está na boca dele, não no resumo.
+    pistas = [motivo]
+    try:
+        ultimas = await db.db.mensagens.find(
+            {"sessao_id": sessao_id, "direcao": "recebida"},
+            {"conteudo": 1},
+        ).sort("data_hora", -1).limit(6).to_list(length=6)
+        pistas += [m.get("conteudo") or "" for m in ultimas]
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Sem histórico para classificar a área: %s", e)
+
+    setor = setores.classificar(pistas, area)
+
+    logger.info(
+        "IA transferindo sessão %s para %s (declarado: %s) — %s",
+        sessao_id, setor, area or "nada", motivo,
+    )
     try:
         await SessaoService().atualizar_sessao(sessao_id, {
             "status": "humano",
-            "setor_responsavel": "atendimento",
+            "setor_responsavel": setor,
             "human_response_sent": False,
             "aguardando_atendente": True,
             "aguardando_desde": now_utc(),
             "dados_contexto.motivo_ia": motivo,
         })
         await FilaHumanaService().criar_ticket(
-            sessao_id=sessao_id, contato_id=contato_id, tipo="atendimento"
+            sessao_id=sessao_id, contato_id=contato_id, tipo=setor
         )
     except Exception as e:  # noqa: BLE001
         logger.error("Falha ao transferir para humano: %s", e)

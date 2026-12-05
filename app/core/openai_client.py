@@ -103,11 +103,34 @@ class OpenAIClient:
 
             dados = r.json()
             uso = dados.get("usage", {})
+            escolha = (dados.get("choices") or [{}])[0]
+            mensagem = escolha.get("message", {}) or {}
+
+            # RESPOSTA CORTADA (04/12/2026)
+            #
+            # `finish_reason` era lido e jogado fora. Quando a resposta
+            # batia no teto de tokens, a OpenAI devolvia a frase pela
+            # METADE e o bot mandava assim mesmo para o cliente — foi o
+            # que aconteceu nas conversas de 03/12: "me diz o que você
+            # quer levar que eu já vejo qu" e "Quer que eu separe pra
+            # você? Eu".
+            #
+            # Isso não é um detalhe de log: é a diferença entre uma
+            # resposta e uma frase morta. Quem chama precisa saber.
+            motivo = escolha.get("finish_reason")
+            if motivo == "length":
+                mensagem["_truncada"] = True
+                logger.warning(
+                    "⚠️ Resposta CORTADA no teto de %s tokens (gerou %s). "
+                    "A frase chegou incompleta.",
+                    settings.openai_max_tokens, uso.get("completion_tokens"),
+                )
+
             logger.info(
-                "IA respondeu — entrada=%s saida=%s tokens",
-                uso.get("prompt_tokens"), uso.get("completion_tokens"),
+                "IA respondeu — entrada=%s saida=%s tokens (fim: %s)",
+                uso.get("prompt_tokens"), uso.get("completion_tokens"), motivo,
             )
-            return (dados.get("choices") or [{}])[0].get("message", {}) or {}
+            return mensagem
 
         except httpx.TimeoutException:
             logger.error("Timeout na OpenAI.")

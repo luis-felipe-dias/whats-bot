@@ -55,6 +55,17 @@ class MensagemService:
                         if citada:
                             trecho = (citada.get("conteudo") or "")[:120]
                             mensagem["reference_preview"] = trecho
+                            # Quem escreveu o que está sendo citado. O
+                            # WhatsApp mostra isso em destaque na bolha, e
+                            # faz falta: sem o nome, o atendente lê o
+                            # trecho sem saber se a promessa citada foi da
+                            # Peper, dele ou de outro colega.
+                            autor = citada.get("sender")
+                            mensagem["reference_autor"] = (
+                                "atendente" if autor == "human"
+                                else "cliente" if autor == "cliente"
+                                else "pepper"
+                            )
                     except Exception:
                         pass
 

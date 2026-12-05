@@ -22,6 +22,7 @@ benefício, e a marca não usa urgência nem vantagem falsa. Então
 `economia_agora` compara com a faixa em que o cliente REALMENTE estava.
 """
 
+import re
 import unicodedata
 from typing import Any, Dict, Optional
 
@@ -188,6 +189,51 @@ def calcular(total: float, cidade: Optional[str] = None) -> Dict[str, Any]:
     return resposta
 
 
+# ---------------------------------------------------------------------- #
+# A trava de preço x o frete (04/12/2026)
+# ---------------------------------------------------------------------- #
+#
+# A trava do ia_handler bloqueia qualquer "R$" que o modelo escreva sem ter
+# chamado `confirmar_preco_estoque`. A intenção é boa — preço de produto
+# vem do Olist, nunca da cabeça do modelo — mas ela pegava o frete junto.
+#
+# O efeito apareceu na conversa de 03/12: o cliente perguntou se há entrega,
+# a Peper tentou responder "sai por R$ 12,99", a trava barrou e ela
+# reescreveu sem número: "o frete depende do valor total do pedido". O
+# prompt mandava dar o valor; a trava não deixava. Nenhum dos dois estava
+# errado sozinho.
+#
+# A saída não é afrouxar a trava: é reconhecer que ESTES valores não vêm do
+# modelo, vêm desta tabela, que é código. Dizer "acima de R$ 149,99 é por
+# nossa conta" é tão seguro quanto dizer o horário da loja.
+
+_VALOR_ESCRITO = re.compile(r"R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)")
+
+# Os números que a tabela autoriza a Peper a dizer sem chamar ferramenta.
+# Inclui as duas bordas de cada faixa porque o jeito natural de falar é
+# "acima de R$ 150" tanto quanto "a partir de R$ 149,99".
+VALORES_PUBLICOS = {
+    "30", "30,00",
+    "69,98", "69,99", "70", "70,00",
+    "149,98", "149,99", "150", "150,00",
+    "12,99", "6,49",
+}
+
+
+def apenas_tabela(texto: str) -> bool:
+    """
+    True quando TODO valor citado no texto pertence à tabela de frete.
+
+    "Todo" é a palavra que importa: basta um valor estranho — o preço de um
+    caderno, por exemplo — para devolver False e a trava voltar a valer.
+    Texto sem nenhum valor também é False, porque aí não há o que liberar.
+    """
+    achados = _VALOR_ESCRITO.findall(texto or "")
+    if not achados:
+        return False
+    return all(v in VALORES_PUBLICOS for v in achados)
+
+
 def para_prompt() -> str:
     return f"""
 FRETE — ENTREGA EM {CIDADE.upper()}
@@ -213,6 +259,23 @@ depende do endereço. NÃO estime, NÃO aplique esta tabela — chame a equipe.
 O resultado traz um campo `aviso` com o texto APROVADO da campanha. Use ele
 como está, ou bem próximo — foi escrito pela Leidiane e já está no tom da
 marca. Não reescreva o valor nem troque o emoji.
+
+QUANDO O CLIENTE SÓ PERGUNTA "vocês entregam?", RESPONDA COM OS NÚMEROS.
+Não devolva a pergunta. "Depende do valor do pedido" gasta uma mensagem,
+esfria a conversa e não informa nada. Diga a regra em uma frase e já peça
+o próximo passo.
+
+A ORDEM DOS NÚMEROS IMPORTA: comece pelo frete grátis, nunca pelo R$ 12,99.
+O primeiro valor que o cliente ouve é o que fica na cabeça dele — "acima de
+R$ 149,99 é por nossa conta" vira meta de compra; "sai por R$ 12,99" vira
+despesa. É o mesmo motivo pelo qual você mostra três opções de produto e
+recomenda a do meio. Não é truque: as duas frases dizem a mesma verdade, só
+que uma ajuda o cliente a chegar no melhor negócio.
+
+Os valores da tabela acima você PODE dizer sem chamar ferramenta — eles são
+fixos, estão no sistema, não são invenção sua. O que exige `calcular_frete`
+é a conta do pedido daquele cliente: quanto ele paga de frete e quanto falta
+para a próxima faixa.
 
 Fale do frete como quem ajuda, não como quem empurra: diga uma vez quanto
 falta para a próxima faixa e siga a conversa. Se o cliente não quiser

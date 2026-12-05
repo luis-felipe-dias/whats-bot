@@ -111,6 +111,23 @@ def aberta(agora: Optional[datetime] = None) -> bool:
     return False
 
 
+def minutos_ate_fechar(agora: Optional[datetime] = None) -> Optional[int]:
+    """
+    Quantos minutos faltam para a loja fechar. None com a loja fechada.
+
+    Quem pergunta isso é o follow-up: não adianta mandar "posso te ajudar
+    com mais alguma coisa?" às 18h25 e fechar às 18h30. O cliente responde,
+    não tem ninguém, e a pergunta — feita para acolher — vira a prova de
+    que ninguém estava ouvindo.
+    """
+    agora = agora or _agora()
+    for inicio, fim in _turnos(agora.date()):
+        abre, fecha = _em(agora.date(), inicio), _em(agora.date(), fim)
+        if abre <= agora < fecha:
+            return int((fecha - agora).total_seconds() // 60)
+    return None
+
+
 def ultimo_fechamento(agora: Optional[datetime] = None) -> Optional[datetime]:
     """
     Quando a loja fechou pela última vez. É o marco que diz se o cliente já

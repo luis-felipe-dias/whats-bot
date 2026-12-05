@@ -408,6 +408,8 @@ class SessaoService:
                     item["reference_message_id"] = msg.get("reference_message_id")
                 if msg.get("reference_preview"):
                     item["reference_preview"] = msg.get("reference_preview")
+                if msg.get("reference_autor"):
+                    item["reference_autor"] = msg.get("reference_autor")
 
                 resultado.append(item)
             return resultado
@@ -422,6 +424,8 @@ class SessaoService:
         atendente_nome: str = "Atendente",
         atendente_perfil: str = None,
         responder_a: str = None,
+        atendente_id: str = None,
+        tomar_posse: bool = True,
     ):
         try:
             logger.info(f"📤 Enviando mensagem humana para sessão: {sessao_id}")
@@ -521,11 +525,49 @@ class SessaoService:
                     citada = await db.db.mensagens.find_one({"message_id": responder_a})
                     if citada:
                         mensagem_data["reference_preview"] = (citada.get("conteudo") or "")[:120]
+                        autor = citada.get("sender")
+                        mensagem_data["reference_autor"] = (
+                            "atendente" if autor == "human"
+                            else "cliente" if autor == "cliente"
+                            else "pepper"
+                        )
                 except Exception:  # noqa: BLE001
                     pass
 
             await db.db.mensagens.insert_one(mensagem_data)
             logger.info(f"✅ Mensagem do atendente salva no histórico")
+
+            # A POSSE NASCE AQUI (04/12/2026)
+            #
+            # Antes quem registrava a posse era `registrar_resposta_atendente`,
+            # chamada pelo PAINEL antes do envio — e só quando o painel tinha
+            # o id do atendente em mãos. Sem o id, a chamada era pulada: a
+            # mensagem saía para o cliente e a sessão continuava sem dono. Era
+            # isso que punha "Ninguém assumiu" numa conversa que acabara de
+            # ser respondida.
+            #
+            # O doc da Central já dizia a regra certa: o evento que marca a
+            # posse é A RESPOSTA ENVIADA AO CLIENTE. Quem sabe que ela saiu é
+            # este ponto do backend, não o front. Então é daqui que ela sai.
+            #
+            # Sem id, o nome serve de identificador: o painel mostra `dono`
+            # como texto, e "Em atendimento com Marcela" é infinitamente mais
+            # útil para a equipe do que um "Ninguém assumiu" mentiroso.
+            # `tomar_posse=False` existe para as mensagens que a LOJA manda
+            # sem ninguém estar atendendo: a despedida ao finalizar e o
+            # follow-up de 30 minutos. Sem essa saída, um "posso te ajudar?"
+            # automático poria a Peper como dona da conversa e a suspenderia
+            # por 30 min — ela deixaria de responder justamente o cliente
+            # que acabou de ser cutucado.
+            dono = atendente_id or (atendente_nome or "").strip() or None
+            if tomar_posse and dono:
+                await self.atualizar_sessao(sessao_id, {
+                    "atendente_id": dono,
+                    "human_response_sent": True,
+                    "aguardando_atendente": False,
+                    "aguardando_desde": None,
+                    **campos_de_posse(dono),
+                })
 
             await db.db.mensagens.update_many(
                 {"sessao_id": sessao_id, "direcao": "recebida", "respondida": {"$ne": True}},
@@ -543,8 +585,22 @@ class SessaoService:
             return {"success": False, "error": str(e)}
     
     # Despedida oficial do POP de Atendimento Online (01/12/2026).
+    # A DESPEDIDA TEM TRÊS TAREFAS, NESTA ORDEM (04/12/2026)
+    #
+    # A versão anterior era só a terceira: "Obrigada pela visita! Leva um
+    # abraço pra família e volta sempre." Bonita, mas o cliente recebia um
+    # abraço do nada, sem entender que o atendimento tinha acabado — e sem
+    # saber que podia voltar. Quem fica com dúvida depois disso acha que
+    # precisa começar tudo de novo, ou simplesmente não escreve mais.
+    #
+    # 1. avisar que está encerrando (senão o abraço vem do nada)
+    # 2. deixar a porta aberta, com todas as letras
+    # 3. aí sim se despedir
     DESPEDIDA = (
-        "Obrigada pela visita! Leva um abraço pra família e volta sempre."
+        "Vou encerrar nosso atendimento por aqui, tá bom? Mas se bater "
+        "qualquer dúvida depois, é só mandar mensagem que a gente volta a "
+        "conversar na hora.\n\n"
+        "Obrigada pela visita! Leva um abraço pra família e volta sempre 💙"
     )
 
     async def finalizar_sessao(self, sessao_id: str, despedir: bool = True):
@@ -565,7 +621,7 @@ class SessaoService:
             if despedir:
                 try:
                     await self.enviar_mensagem_humana(
-                        sessao_id, self.DESPEDIDA, "Peper",
+                        sessao_id, self.DESPEDIDA, "Peper", tomar_posse=False,
                     )
                 except Exception as e:  # noqa: BLE001
                     logger.warning(

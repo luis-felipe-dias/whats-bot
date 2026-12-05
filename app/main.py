@@ -14,6 +14,7 @@ from app.workers.envio_worker import start_envio_worker, stop_envio_worker
 from app.workers.limpeza_worker import start_limpeza_worker, stop_limpeza_worker
 from app.workers.contato_sync_worker import start_contato_sync_worker, stop_contato_sync_worker
 from app.workers.posse_worker import start_posse_worker, stop_posse_worker
+from app.workers.followup_worker import start_followup_worker, stop_followup_worker
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
     await start_contato_sync_worker()
     # Quem olha o relogio da posse. Sem ele nenhum prazo vence sozinho.
     await start_posse_worker()
+    await start_followup_worker()
     # Carrega a base aprovada para a memoria uma vez, na subida.
     from app.core.conhecimento import recarregar
     await recarregar()
@@ -37,6 +39,7 @@ async def lifespan(app: FastAPI):
     yield
     await stop_envio_worker()
     await stop_limpeza_worker()
+    await stop_followup_worker()
     await stop_posse_worker()
     await stop_contato_sync_worker()
     await close_mongo_connection()

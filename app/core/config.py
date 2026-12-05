@@ -105,7 +105,24 @@ class Settings(BaseSettings):
     # é o que faz ela "variar" um dado da ficha ou reformular uma regra até
     # ela deixar de ser a regra.
     openai_temperature: float = 0.4
-    openai_max_tokens: int = 350
+    # TETO POR RESPOSTA — subiu de 350 para 700 em 04/12/2026.
+    #
+    # 350 cortava a Peper no meio da frase sempre que ela listava três
+    # produtos com preço, ou explicava frete e já emendava a próxima
+    # pergunta. O cliente recebia "me diz o que você quer levar que eu já
+    # vejo qu" e a conversa morria ali.
+    #
+    # Subir o teto NÃO aumenta o custo: token de saída é cobrado pelo que
+    # se gera, não pelo que se autoriza. Resposta curta continua custando
+    # o mesmo. Quem segura o tamanho é o prompt, não este número — este
+    # número só decide onde a frase quebra quando o prompt falha.
+    openai_max_tokens: int = 700
+
+    # FOLLOW-UP — minutos de silêncio do cliente antes de a loja voltar
+    # nele. 30 é o pedido do Pablo (04/12/2026). Fica aqui, e não no
+    # código do worker, porque é número de negócio: muda com a estação,
+    # e volta às aulas pede um prazo diferente de um fevereiro parado.
+    followup_minutos: int = 30
 
     # Filtro de palavras proibidas na resposta PRONTA, antes de enviar.
     # Ligado significa que resposta com termo bloqueado NÃO sai e a conversa
