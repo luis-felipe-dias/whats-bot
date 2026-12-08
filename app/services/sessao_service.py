@@ -631,7 +631,21 @@ class SessaoService:
 
             await self.atualizar_sessao(sessao_id, {
                 "status": "finalizada",
-                "data_fim": now_utc()
+                "data_fim": now_utc(),
+                # SAI DA ENTRADA (08/12/2026)
+                #
+                # Finalizar mudava só o status. A conversa continuava na
+                # Entrada, no topo da lista (que ordena por última
+                # interação) e com o mesmo destaque de quem está
+                # esperando resposta. Resultado: a pasta "Concluídos"
+                # existia vazia e a Entrada nunca esvaziava — e fila sem
+                # fundo é fila que ninguém confia.
+                #
+                # Cliente que escreve de novo reabre a conversa, e aí ela
+                # volta para a Entrada pelo caminho normal.
+                "pasta": "concluidos",
+                "pasta_em": now_utc(),
+                "pasta_por": "Peper"
             })
 
             from app.services.fila_humana_service import FilaHumanaService

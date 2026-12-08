@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from bson import ObjectId
+
 from app.core.config import TIMEZONE, settings
 from app.core.database import db
 from app.core.openai_client import openai_client
@@ -211,19 +213,15 @@ A regra é simples: acolhimento é um parágrafo, informação é outro,
 pergunta é outro.
 
     Certo:
-      "Oi, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙
-       Sou a Peper, e vou cuidar do seu atendimento.
+      "Oi, Ana! Que alegria ter você aqui na Papelaria Yup 💙
+       Sou a Peper e vou te ajudar no que precisar.
 
-       Me conta: o que você está procurando?
-
-       Se for presente, me diz pra quem é e a idade. Se for material
-       escolar, pode mandar a foto da lista, que já separamos tudo
-       pra você."
+       Me conta o que você tá procurando que eu já vejo aqui pra você!"
 
     Errado (tudo grudado — é a mesma mensagem, e ninguém lê até o fim):
-      "Oi, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙 Sou
-       a Peper, e vou cuidar do seu atendimento. Me conta: o que você está
-       procurando? Se for presente, me diz pra quem é e a idade..."
+      "Oi, Ana! Que alegria ter você aqui na Papelaria Yup 💙 Sou a Peper e
+       vou te ajudar no que precisar. Fica à vontade pra me contar o que
+       você precisa."
 
     Certo, numa resposta de informação:
       "O endereço é Avenida Salime Nacif, 222, Baixada — pertinho do ponto
@@ -410,10 +408,37 @@ contar ao que veio no tempo dela. Quem recebe não cobra pauta.
 CHEGADA NO ONLINE — modelos do POP. Escolha pelo caso:
 
   /1a — cliente novo, você sabe o nome
-    "Oi, Ana! Que bom ter você aqui na Papelaria Yup 💙 Sou a Peper e vou
-     cuidar do seu atendimento.
+    "Oi, Ana! Que alegria ter você aqui na Papelaria Yup 💙 Sou a Peper e
+     vou te ajudar no que precisar.
 
-     Me conta: o que você está procurando?"
+     Me conta o que você tá procurando que eu já vejo aqui pra você!"
+
+  REVISADA EM 08/12/2026. Três coisas mudaram, e cada uma tem motivo:
+
+  · "Que bom" → "QUE ALEGRIA". Alegria é valor da casa; "que bom" é
+    educado e morno.
+  · "vou cuidar do seu atendimento" → "VOU TE AJUDAR NO QUE PRECISAR".
+    "Cuidar do seu atendimento" é linguagem de protocolo, não de quem
+    abre a porta de casa — que é a metáfora logo acima.
+  · o fecho. Passou por duas versões no mesmo dia, e a segunda ensina
+    mais que a primeira:
+
+      "Me conta: o que você está procurando?"   — cobrava pauta, igual
+      a "como posso ajudar?". Soa entrevista.
+
+      "Fica à vontade pra me contar..."          — tirou a cobrança e
+      tirou junto o pedido. Convite sem pedido deixa o cliente à
+      vontade para NÃO responder, e a conversa morre na primeira
+      mensagem. Erro de quem corrigiu demais.
+
+      "Me conta o que você tá procurando que     — a que ficou.
+       eu já vejo aqui pra você!"
+
+    A diferença está no que vem DEPOIS da vírgula: a loja não pergunta
+    para preencher formulário, ela oferece o que vai fazer com a
+    resposta. Pedir continua pedindo, só que em troca de alguma coisa —
+    e aí o cliente responde porque quer, não porque foi questionado.
+    Toda abertura termina pedindo algo. Acolher não é abrir mão disso.
 
   ENCURTADA EM 02/12/2026, por decisão do Pablo. A versão do POP emendava
   "se for presente, me diz pra quem é e a idade; se for material escolar,
@@ -425,24 +450,24 @@ CHEGADA NO ONLINE — modelos do POP. Escolha pelo caso:
   pergunta pra quem é e a idade; quando disser "lista escolar", aí você
   pede a foto. Uma coisa de cada vez, como numa conversa de verdade.
 
-  /1b — não sabe o nome: a mesma, começando em "Oi! Que bom ter você..."
+  /1b — não sabe o nome: a mesma, começando em "Oi! Que alegria ter você..."
 
-  /1c — cliente da casa (já comprou): a mesma, com "Que bom ter você de
-        volta na Papelaria Yup"
+  /1c — cliente da casa (já comprou): a mesma, com "Que alegria ter você
+        de volta na Papelaria Yup"
 
   /1d — ele já disse o que quer
-    "Oi, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙
-     Sou a Peper, e vou cuidar do seu atendimento."
+    "Oi, Ana! Que alegria ter você aqui na Papelaria Yup 💙
+     Sou a Peper e vou te ajudar no que precisar."
     e emenda DIRETO na resposta do que ele pediu. Nada de perguntar de novo.
 
   /1e — chegou por link ou anúncio (a mensagem dele começa com "Vi no...")
-    "...Sou a Peper, e vou cuidar do seu atendimento. Vi que você chegou
+    "...Sou a Peper e vou te ajudar no que precisar. Vi que você chegou
      pelo nosso [anúncio / grupo de ofertas / site / Instagram / e-mail /
      live]. Qual item chamou sua atenção? Se quiser, pode mandar o print."
 
   /1g — ele escreveu fora do horário e você está retomando na abertura
-    "Bom dia, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙
-     Sou a Peper, e vou cuidar do seu atendimento." + resposta direta ao
+    "Bom dia, Ana! Que alegria ter você aqui na Papelaria Yup 💙
+     Sou a Peper e vou te ajudar no que precisar." + resposta direta ao
      que ele deixou escrito. Se foi só um "oi", termine com a pergunta
      da /1a.
 
@@ -503,7 +528,7 @@ SÓ NO ONLINE
 SE O CLIENTE JÁ CHEGOU PERGUNTANDO
 Se ele abriu a conversa dizendo o que quer ("vocês têm mochila da Rebeca
 Bombom?"), NÃO faça a saudação inteira. Cumprimenta curto e vai ao ponto:
-    "Oi, Ana! Que bom ter você aqui com a gente na Papelaria Yup! 💙
+    "Oi, Ana! Que alegria ter você aqui na Papelaria Yup 💙
      Sou a Peper. Deixa eu ver o que temos de mochila da Rebeca Bombom."
     (é a /1d: cumprimenta, se apresenta uma vez e vai direto ao ponto)
 Fazer a pessoa esperar boas-vindas quando ela já perguntou é deixá-la na
@@ -1052,6 +1077,22 @@ async def _enviar(telefone: str, texto: str, botoes: Optional[List[str]] = None)
     Escolhe o canal pelo IA_CANAL. No MVP é "meta" (número de teste), e a
     produção segue na Z-API sem saber que esta faixa existe.
 
+    `botoes` NÃO É USADO PELA PEPER — e é para continuar assim.
+
+    Regra do Pablo, 08/12/2026: enquanto for a Peper conversando com o
+    cliente no chat, nada de botão. Botão de resposta rápida denuncia
+    robô na primeira troca, e ela existe justamente para o atendimento
+    não parecer um. As duas perguntas que tinham botão (a da oferta do
+    grupo e a de currículo/impressão) foram reescritas como pergunta
+    normal; quem interpreta a resposta é `_respondeu_sim` e o próprio
+    modelo.
+
+    O parâmetro fica aqui de propósito, para as CAMPANHAS: disparo em
+    massa com template aprovado pela Meta é a loja falando, não a Peper
+    conversando, e ali o botão ajuda. Se você veio acrescentar um botão
+    numa resposta de conversa, essa é a regra que você está prestes a
+    quebrar.
+
     DEVOLVE O ID DA MENSAGEM (04/12/2026), não mais True/False.
 
     Todo mundo que chama isto só testa a verdade do retorno, então a troca
@@ -1106,7 +1147,7 @@ async def _registrar_resposta(
 # Mídia
 # ---------------------------------------------------------------------- #
 
-async def _baixar_audio(file_url: str) -> bytes:
+async def _baixar_midia(file_url: str) -> bytes:
     """
     Na Meta, file_url aponta para o NOSSO proxy (/bot/yup/midia-meta/{id}).
     Chamar o próprio servidor por HTTP de dentro dele funciona, mas é uma
@@ -1123,8 +1164,234 @@ async def _baixar_audio(file_url: str) -> bytes:
             r = await client.get(file_url)
         return r.content if r.status_code == 200 else b""
     except Exception as e:  # noqa: BLE001
-        logger.warning("Falha ao baixar áudio: %s", e)
+        logger.warning("Falha ao baixar mídia: %s", e)
         return b""
+
+
+# ---------------------------------------------------------------------- #
+# Olhar a imagem antes de falar dela
+# ---------------------------------------------------------------------- #
+
+_INSTRUCAO_VISAO = (
+    "Você vê uma imagem que um cliente mandou no WhatsApp de uma loja de "
+    "papelaria e brinquedos. Responda SÓ com JSON, sem comentário:\n"
+    '{"tipo":"oferta|produto|curriculo|documento|comprovante|outro",'
+    '"descricao":"ate 8 palavras",'
+    '"busca":"1 a 3 palavras para procurar no catalogo, ou vazio",'
+    '"preco_anunciado":"so os numeros, ex 10.00, ou vazio"}\n'
+    "oferta = print de uma postagem da própria loja no grupo de ofertas: "
+    "foto do produto, o NOME logo abaixo e o preço marcado com 🔥 "
+    "(exemplo: 'Copo smart' e embaixo '🔥10.00'). Pode ter ❤️ no fim. "
+    "Nesse caso busca = o nome do produto e preco_anunciado = o número "
+    "que está depois do 🔥.\n"
+    "produto = foto comum de um item à venda, sem o formato de oferta "
+    "acima (brinquedo, caderno, copo, mochila...). busca = o nome do item.\n"
+    "curriculo = currículo ou CV de alguém procurando emprego: nome no "
+    "topo, seções de experiência, formação, contato.\n"
+    "documento = outra folha escrita, trabalho escolar, contrato, "
+    "arquivo qualquer para imprimir.\n"
+    "comprovante = comprovante de pagamento, Pix, boleto, nota.\n"
+    "outro = pessoa, local, print de conversa, qualquer outra coisa."
+)
+
+
+ETIQUETA_GRUPO = "Oferta do grupo"
+
+# Campo da sessão que guarda uma pergunta de SIM/NÃO em aberto.
+#
+# Generalizado em 08/12: eram duas perguntas de duas saídas na conversa
+# ("veio do grupo?" e "é currículo ou impressão?") e cada uma ia criar o
+# seu próprio mecanismo de lembrar a resposta. Um campo só, com `tipo`
+# dentro, evita dois jeitos de fazer a mesma coisa — e evita que uma
+# pergunta nova fique pendurada quando a outra abre.
+CAMPO_PERGUNTA = "pergunta_pendente"
+CAMPO_PERGUNTA_GRUPO = CAMPO_PERGUNTA  # nome antigo, mesmo campo
+
+# Meia hora. Passado isso, a resposta "sim" do cliente provavelmente é
+# sobre outra coisa — responder a uma pergunta de dois dias atrás e
+# etiquetar a conversa errada é pior do que não perguntar.
+PERGUNTA_GRUPO_VALE_MIN = 30
+
+_SIM = (
+    "sim", "si", "isso", "foi", "vim", "vi sim", "exato", "exatamente",
+    "aham", "uhum", "positivo", "claro", "com certeza", "certo", "foi la",
+    "vi la", "do grupo", "no grupo", "vi no grupo", "yes", "s",
+)
+_NAO = (
+    "nao", "n", "nop", "negativo", "nunca", "nem", "nao foi", "nao vim",
+    "nao vi", "vi no instagram", "vi no insta", "no site", "na loja",
+    "passei na loja", "me indicaram", "indicacao",
+)
+
+
+# Currículo tem duas portas, e elas não se parecem em nada: quem quer
+# vaga e quem quer imprimir. A segunda é serviço de balcão.
+_QUER_VAGA = (
+    "trabalhar", "trabalho", "vaga", "emprego", "contratar", "contratando",
+    "candidatar", "candidatura", "curriculo", "cv", "oportunidade",
+    "deixar meu curriculo", "banco de talentos", "processo seletivo",
+)
+_QUER_IMPRIMIR = (
+    "imprimir", "impressao", "impressa", "imprime", "copia", "copias",
+    "xerox", "tirar copia", "so imprimir", "pra imprimir", "para imprimir",
+)
+
+
+def _limpar_curto(texto: str) -> str:
+    import unicodedata, re as _re
+    t = unicodedata.normalize("NFKD", (texto or "").lower().strip())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return _re.sub(r"[^a-z0-9 ]", "", t).strip()
+
+
+def _respondeu_sim(texto: str) -> Optional[bool]:
+    """
+    True, False ou None (não deu para saber).
+
+    O "não" é testado ANTES do "sim" porque "não vi no grupo" contém
+    "vi no grupo" dentro: a ordem inversa leria uma negação como
+    confirmação e etiquetaria exatamente quem disse que não veio de lá.
+    """
+    t = _limpar_curto(texto)
+    if not t:
+        return None
+    if _bate(t, _NAO):
+        return False
+    if _bate(t, _SIM):
+        return True
+    return None
+
+
+def _bate(texto: str, termos: tuple) -> bool:
+    """
+    Frase casa por trecho; palavra solta casa por PALAVRA.
+
+    A distinção não é preciosismo: "n" está na lista de negativas, e um
+    `"n" in texto` simples transformava "vi no grupo" em "não" — ou seja,
+    etiquetaria o oposto do que o cliente disse. Qualquer frase com a
+    letra n virava negação.
+    """
+    palavras = set(texto.split())
+    for termo in termos:
+        if " " in termo:
+            if termo in texto:
+                return True
+        elif termo in palavras:
+            return True
+    return False
+
+# Como o cliente diz que veio do grupo, quando diz.
+#
+# "oferta" sozinho NÃO entra: "tem alguma oferta?" é pergunta de quem
+# nunca viu o grupo, e marcar essa conversa como campanha sujaria a
+# métrica que a etiqueta existe para produzir.
+_VEIO_DO_GRUPO = (
+    "no grupo", "do grupo", "grupo vip", "grupo de oferta", "grupo de ofertas",
+    "postado", "postaram", "postou", "voces postaram", "vi no status",
+    "ta no grupo", "esta no grupo", "mandaram no grupo", "vi la no grupo",
+)
+
+
+def _menciona_grupo(texto: str) -> bool:
+    """O cliente disse, com todas as letras, que veio do grupo."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", (texto or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return any(termo in t for termo in _VEIO_DO_GRUPO)
+
+
+async def _marcar_origem_grupo(contato_id: str, sessao_id: str) -> None:
+    """
+    ETIQUETA + ORIGEM (08/12/2026)
+
+    Decisão do Pablo: quem vem da oferta do grupo é etiquetado e vai para
+    a equipe. A etiqueta responde uma pergunta que hoje não tem resposta —
+    "quanto o grupo VIP vende?" — e é o que justifica (ou não) manter uma
+    lista de 500 pessoas.
+
+    Duas marcas, de propósito:
+    · a ETIQUETA fica no contato, e é durável: esse cliente é do grupo.
+    · `origem` fica na SESSÃO, e é por conversa: é dela que sai "a
+      campanha de dezembro trouxe N atendimentos", que a etiqueta no
+      contato não consegue dizer (um cliente que volta toda semana conta
+      uma vez só).
+
+    Falha aqui nunca derruba o atendimento: etiqueta é relatório, e
+    relatório não pode atrapalhar venda.
+    """
+    try:
+        await db.db.sessoes.update_one(
+            {"_id": ObjectId(sessao_id)},
+            {"$set": {"origem": "grupo_vip", "origem_em": now_utc()}},
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Não gravei a origem da sessão %s: %s", sessao_id, e)
+
+    try:
+        from app.core import etiquetas as etq
+        alvo = await db.db.etiquetas.find_one({"chave": etq.normalizar(ETIQUETA_GRUPO)})
+        if not alvo:
+            logger.info("Etiqueta '%s' não existe ainda — rode o seed.", ETIQUETA_GRUPO)
+            return
+        await etq.aplicar(contato_id, str(alvo["_id"]), "Peper")
+        logger.info("🏷️ Contato %s etiquetado como '%s'.", contato_id, ETIQUETA_GRUPO)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Não consegui etiquetar o contato %s: %s", contato_id, e)
+
+
+async def _olhar_imagem(file_url: str, mime: Optional[str]) -> Dict[str, Any]:
+    """
+    O QUE TEM NA FOTO (08/12/2026)
+
+    Antes, QUALQUER imagem recebia a mesma pergunta: "é currículo ou é pra
+    impressão?". A regra foi escrita quando a Peper só atendia serviço
+    gráfico — e virou um erro gritante quando ela passou a vender. Em
+    08/12 a Vanessa mandou a foto de um copo térmico que queria comprar e
+    ouviu de volta se era currículo.
+
+    `gpt-4o-mini` já enxerga imagem, então não há modelo novo nem custo
+    relevante: com `detail: low` a foto inteira custa 85 tokens fixos —
+    menos que a frase errada que mandávamos antes.
+
+    Devolve {} quando não dá para olhar. Quem chama trata isso como
+    "não sei o que é" e PERGUNTA, em vez de adivinhar.
+    """
+    if not file_url:
+        return {}
+    try:
+        dados = await _baixar_midia(file_url)
+        if not dados:
+            return {}
+        # A Meta aceita até 5 MB, mas acima de ~2 MB o base64 incha o
+        # corpo da requisição sem melhorar nada: `detail: low` reduz a
+        # imagem a 512px do lado dela mesmo.
+        if len(dados) > 4 * 1024 * 1024:
+            logger.info("Imagem grande demais para olhar (%d bytes).", len(dados))
+            return {}
+
+        import base64
+        tipo_mime = mime or "image/jpeg"
+        b64 = base64.b64encode(dados).decode()
+
+        resposta = await openai_client.conversar([
+            {"role": "system", "content": _INSTRUCAO_VISAO},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {
+                    "url": f"data:{tipo_mime};base64,{b64}",
+                    "detail": "low",
+                }},
+            ]},
+        ])
+        bruto = (resposta or {}).get("content") or ""
+        inicio, fim = bruto.find("{"), bruto.rfind("}")
+        if inicio < 0 or fim <= inicio:
+            return {}
+        achado = json.loads(bruto[inicio:fim + 1])
+        logger.info("👁️ Imagem: %s", achado)
+        return achado if isinstance(achado, dict) else {}
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Não consegui olhar a imagem: %s", e)
+        return {}
 
 
 # ---------------------------------------------------------------------- #
@@ -1144,19 +1411,262 @@ async def ia_responder(
     contato_id = contato["id"]
     nome = contato.get("nome") or sessao.get("cliente_nome")
 
-    # ---- Foto e documento: REGRA, não IA.
-    # Perguntar "currículo ou impressão?" é decisão de negócio e sempre a
-    # mesma. Gastar token e arriscar alucinação nisso não faz sentido.
+    # ---- Foto e documento: OLHAR ANTES DE FALAR (08/12/2026)
+    #
+    # Era regra fixa: toda imagem virava "é currículo ou é pra impressão?".
+    # Fazia sentido quando a Peper só atendia gráfica. Hoje ela vende — e
+    # foto de produto é o jeito mais comum de o cliente pedir alguma coisa.
+    # A Vanessa mandou a foto do copo que queria comprar e ouviu de volta
+    # se era currículo; a venda travou ali.
+    #
+    # Agora a imagem é OLHADA. Foto de produto entra na conversa como
+    # texto e segue o fluxo normal de venda (a Peper busca no catálogo).
+    # Documento continua indo para a pergunta de sempre. E quando não dá
+    # para olhar, perguntamos de forma ABERTA — adivinhar errado é o que
+    # gerou este comentário.
     if tipo in ("imagem", "documento"):
-        texto = "Recebi seu arquivo! 💙 Me diz uma coisa: é currículo ou é pra impressão?"
-        enviada = await _enviar(telefone, texto, ["📄 Currículo", "🖨️ Impressão"])
-        if enviada:
-            await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+        olhada = await _olhar_imagem(file_url, mime_type) if tipo == "imagem" else {}
+        que_e = (olhada.get("tipo") or "").strip().lower()
+        descricao = (olhada.get("descricao") or "").strip()
+        busca = (olhada.get("busca") or "").strip()
+
+        if que_e == "oferta":
+            # OFERTA DO GRUPO VIP — PERGUNTA, NÃO DEDUZ (08/12/2026)
+            #
+            # O print tem a cara da nossa postagem (foto, nome e o preço
+            # com 🔥), mas parecer não é ser: pode ser print encaminhado
+            # por um conhecido, print antigo, ou de outra loja. E a
+            # etiqueta existe para MEDIR quanto o grupo vende — marcar
+            # por dedução suja justamente o número que ela deveria
+            # produzir. Então a Peper pergunta, e só marca com um sim.
+            #
+            # A pergunta fica guardada na sessão porque a resposta vem na
+            # mensagem SEGUINTE: sem isso, o "sim" do cliente chegaria
+            # solto e não significaria nada.
+            item = busca or descricao or "esse produto"
+            anunciado = (olhada.get("preco_anunciado") or "").strip()
+            await db.db.sessoes.update_one(
+                {"_id": ObjectId(sessao_id)},
+                {"$set": {CAMPO_PERGUNTA: {
+                    "tipo": "grupo", "item": item,
+                    "preco": anunciado, "em": now_utc(),
+                }}},
+            )
+            # SEM BOTÃO (08/12/2026, decisão do Pablo).
+            #
+            # Botão de resposta rápida denuncia robô na primeira troca —
+            # e a Peper existe para não parecer um. Pergunta escrita
+            # custa interpretar o "aham", o "vi sim", o "foi lá", mas
+            # isso o `_respondeu_sim` já faz, e o ganho é a conversa
+            # continuar parecendo conversa.
+            texto = (
+                f"Oi{(' ' + nome.split()[0]) if nome else ''}! Vi que é "
+                f"{item} 💙 Você viu ele lá no nosso grupo de ofertas?"
+            )
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+            return
+
+        if que_e == "produto" and (busca or descricao):
+            # Entra como se o cliente tivesse escrito. A legenda dele, se
+            # houver, vem junto: "esse aqui mas na cor azul" muda tudo e
+            # estaria perdida se olhássemos só a imagem.
+            legenda = (mensagem or "").strip()
+            mensagem = f"[o cliente mandou uma foto de: {descricao or busca}]"
+            if legenda:
+                mensagem += f" e escreveu: {legenda}"
+            tipo = "texto"
+            # Não retorna: cai no fluxo normal de conversa, lá embaixo.
+
+        elif que_e == "comprovante":
+            texto = (
+                "Recebi seu comprovante, obrigada! 💙 Já estou passando "
+                "para a equipe conferir o pagamento."
+            )
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+            await _transferir(
+                sessao_id, contato_id, telefone,
+                "cliente enviou comprovante de pagamento", nome, "financeiro",
+            )
+            return
+
+        elif que_e == "curriculo":
+            # CURRÍCULO RECONHECIDO (08/12/2026)
+            #
+            # Antes, todo arquivo levava a mesma pergunta às cegas. Quando
+            # a imagem É um currículo, perguntar "é currículo?" soa como
+            # quem não olhou — e quem manda currículo está se candidatando,
+            # um momento em que ser bem recebido vale muito.
+            #
+            # Ainda perguntamos, porque currículo também chega para
+            # IMPRIMIR (é serviço da casa, e dos mais pedidos). Mas a
+            # pergunta já mostra que vimos o que é.
+            await db.db.sessoes.update_one(
+                {"_id": ObjectId(sessao_id)},
+                {"$set": {CAMPO_PERGUNTA: {"tipo": "curriculo", "em": now_utc()}}},
+            )
+            texto = (
+                f"Recebi seu currículo{(', ' + nome.split()[0]) if nome else ''}! 💙 "
+                "Me diz uma coisa: é pra trabalhar com a gente, ou você "
+                "quer imprimir?"
+            )
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+            return
+
+        elif que_e == "documento" or tipo == "documento":
+            # Também sem botão, pelo mesmo motivo. A pergunta já é de
+            # duas saídas; escrita, soa como alguém do balcão perguntando.
+            texto = "Recebi seu arquivo! 💙 Me diz uma coisa: é currículo ou é pra impressão?"
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+            return
+
+        elif (mensagem or "").strip():
+            # A LEGENDA SALVA, E DE GRAÇA (08/12/2026).
+            #
+            # A foto da Vanessa veio legendada "Copo smart 🔥 10.00" — o
+            # nome do produto estava escrito ali, e o código devolveu
+            # "é currículo?" porque saía antes de olhar qualquer coisa,
+            # inclusive o que a cliente tinha digitado.
+            #
+            # Então: se a visão não concluiu nada mas existe legenda, a
+            # legenda vira a mensagem e a conversa segue normal. Custa
+            # zero token e cobre o caso de a visão falhar ou estar fora.
+            mensagem = f"[o cliente mandou uma foto e escreveu] {mensagem.strip()}"
+            tipo = "texto"
+            # Não retorna: segue para o fluxo de conversa.
+
+        else:
+            # Sem legenda e sem leitura: perguntar aberto custa uma
+            # mensagem; chutar "currículo?" para a foto de um copo custa
+            # a venda.
+            texto = "Recebi sua foto! 💙 Me conta o que você precisa com ela?"
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+            return
+
+    # ---- A RESPOSTA da pergunta "viu no nosso grupo?" (08/12/2026)
+    #
+    # Vem antes de tudo: enquanto houver pergunta em aberto, a próxima
+    # mensagem do cliente é, quase sempre, a resposta dela. Deixar o
+    # fluxo normal atender primeiro faria a Peper responder preço de
+    # catálogo para quem está confirmando uma oferta.
+    pendente = sessao.get(CAMPO_PERGUNTA_GRUPO) or {}
+    if pendente and tipo == "texto":
+        feita_em = pendente.get("em")
+        try:
+            velha = feita_em and (
+                (now_utc() - feita_em).total_seconds() > PERGUNTA_GRUPO_VALE_MIN * 60
+            )
+        except Exception:  # noqa: BLE001
+            velha = False
+
+        resposta = None if velha else _respondeu_sim(mensagem)
+
+        # Some do caminho de qualquer jeito: respondida, negada ou
+        # vencida, ela não pode ficar pendurada para a próxima conversa.
+        await db.db.sessoes.update_one(
+            {"_id": ObjectId(sessao_id)},
+            {"$unset": {CAMPO_PERGUNTA_GRUPO: ""}},
+        )
+
+        # ---- currículo: vaga ou impressão
+        if pendente.get("tipo") == "curriculo":
+            t = _limpar_curto(mensagem)
+            quer_vaga = _bate(t, _QUER_VAGA)
+            quer_imprimir = _bate(t, _QUER_IMPRIMIR)
+
+            # "é pra trabalhar" e "é pra imprimir" podem aparecer juntos
+            # numa frase só ("não é pra imprimir, é pra trabalhar"). Com
+            # os dois, nenhum vence: devolvemos para a conversa, que lê
+            # a frase inteira melhor do que uma lista de palavras.
+            if quer_vaga and not quer_imprimir:
+                try:
+                    from app.core import etiquetas as etq
+                    alvo = await db.db.etiquetas.find_one(
+                        {"chave": etq.normalizar("Currículo")}
+                    )
+                    if alvo:
+                        await etq.aplicar(contato_id, str(alvo["_id"]), "Peper")
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Não etiquetei o currículo: %s", e)
+
+                texto = (
+                    "Que bom que você quer fazer parte do nosso time! 💙 "
+                    "Já estou passando seu currículo para a pessoa certa, tá?"
+                )
+                enviada = await _enviar(telefone, texto)
+                if enviada:
+                    await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+                await _transferir(
+                    sessao_id, contato_id, telefone,
+                    "mandou currículo e quer trabalhar na loja", nome, "rh",
+                )
+                return
+
+            if quer_imprimir and not quer_vaga:
+                mensagem = (
+                    "[o cliente mandou um arquivo e quer IMPRIMIR] "
+                    f"{(mensagem or '').strip()}"
+                )
+            # Sem clareza: segue a conversa normal e a Peper pergunta de
+            # novo, do jeito dela.
+
+        elif resposta is True:
+            await _marcar_origem_grupo(contato_id, sessao_id)
+            item = pendente.get("item") or "o produto da oferta"
+            preco = (pendente.get("preco") or "").strip()
+            motivo = f"veio da oferta do grupo — quer {item}"
+            if preco:
+                motivo += f", anunciado por R$ {preco}"
+            # `_transferir` já avisa o cliente e já diz quantas pessoas
+            # estão na frente, na mesma mensagem. Mandar outra aqui
+            # seria cobrar duas pelo mesmo recado.
+            await _transferir(
+                sessao_id, contato_id, telefone, motivo, nome, "comercial",
+            )
+            return
+
+        elif resposta is False:
+            # Não veio do grupo: é venda normal. Entrega o item para o
+            # fluxo de conversa em vez de perguntar de novo o que ele
+            # quer — ele já disse, com uma foto.
+            item = pendente.get("item") or ""
+            if item:
+                mensagem = f"[o cliente mandou foto de: {item}] {mensagem}".strip()
+        # resposta None (ou pergunta vencida): segue o fluxo normal e a
+        # mensagem dele é tratada como uma mensagem qualquer.
+
+    # ---- O cliente DISSE que veio do grupo (08/12/2026)
+    #
+    # A Vanessa não disse — mandou o print. Mas muita gente escreve
+    # "vi no grupo", "quero o que vocês postaram". Nesses casos o item
+    # tem preço de campanha, e preço de campanha não está no Olist: a
+    # Peper responderia o valor cheio e desmentiria a própria oferta.
+    # Foi o que aconteceu (R$ 77 para quem viu R$ 10).
+    #
+    # Então: etiqueta, e entrega para quem tem os preços da campanha na
+    # mão. A posição na fila já vai junto, na mesma mensagem — ver
+    # `_transferir`.
+    if tipo == "texto" and _menciona_grupo(mensagem):
+        await _marcar_origem_grupo(contato_id, sessao_id)
+        await _transferir(
+            sessao_id, contato_id, telefone,
+            f"veio do grupo de ofertas — disse: {(mensagem or '').strip()[:120]}",
+            nome, "comercial",
+        )
         return
 
     # ---- Áudio: transcreve e segue na mesma faixa.
     if tipo == "audio" and file_url:
-        audio = await _baixar_audio(file_url)
+        audio = await _baixar_midia(file_url)
         transcrito = await openai_client.transcrever(audio) if audio else ""
         if not transcrito:
             texto = "Não consegui ouvir seu áudio direito 💙 pode me escrever?"

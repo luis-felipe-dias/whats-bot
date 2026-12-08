@@ -81,6 +81,10 @@ TERMOS: Dict[str, Tuple[str, ...]] = {
         "propaganda enganosa", "quero devolver", "devolucao", "devolver",
         "troca", "trocar", "garantia", "defeito", "quebrado", "veio errado",
         "nao funciona", "faltou item", "nao chegou", "atraso na entrega",
+        # Radical não: "atras" sem acento é "atrás", que aparece em frase
+        # comum ("ficou atrás do balcão"). As formas verbais, sim.
+        "atrasou", "atrasada", "atrasado", "atrasando", "em atraso",
+        "ainda nao recebi", "ainda nao veio",
         "cancelar pedido", "quero meu dinheiro",
     ),
     "financeiro": (
@@ -113,6 +117,13 @@ TERMOS: Dict[str, Tuple[str, ...]] = {
         # geral. Termos genéricos são seguros aqui porque comercial é o
         # penúltimo da prioridade: reclamação, boleto, impressão e
         # currículo já foram testados antes de chegar nesta linha.
+        # Entrega e frete são pergunta de VENDA: quem quer saber se a loja
+        # entrega está decidindo a compra. Caso real de 03/12: "gostaria de
+        # saber se vocês fazem a entrega" caía em atendimento genérico.
+        # Reclamação de entrega não vem para cá — "atraso na entrega" e
+        # "não chegou" estão em ouvidoria, que é testada antes.
+        "entrega", "entregam", "entregar", "frete", "motoboy",
+        "receber em casa", "levar em casa", "entrega em",
         "voces tem", "vcs tem", "voce tem", "tem ai", "vende", "vendem",
         "procuro", "to procurando", "estou procurando", "queria um",
         "queria uma", "chegou algum", "qual marca", "qual modelo",

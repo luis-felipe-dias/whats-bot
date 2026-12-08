@@ -67,6 +67,11 @@ LISTA = [
      "Representante ou fornecedor, não é cliente. Serve para tirar da fila de vendas."),
     ("Atacado", "brincadeira", "Assunto",
      "Compra em quantidade, revenda, escola ou empresa com CNPJ."),
+    # Aplicada SOZINHA pela Peper quando o cliente manda o print da
+    # oferta ou diz que veio do grupo. É o que responde "quanto o grupo
+    # VIP vende?", pergunta que hoje não tem resposta nenhuma.
+    ("Oferta do grupo", "chama", "Assunto",
+     "Chegou pela oferta do grupo VIP. A Peper marca sozinha — é a medida da campanha."),
 
     # ---- Relacionamento ---------------------------------------------
     ("VIP", "brincadeira", "Relacionamento",

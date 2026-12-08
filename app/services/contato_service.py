@@ -5,6 +5,7 @@ from app.core.atendimento import MODOS
 from datetime import datetime
 from app.utils.helpers import now_utc
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 import logging
 
 logger = logging.getLogger(__name__)
@@ -93,10 +94,45 @@ class ContatoService:
                     "notas": [],
                     "observacoes": f"{'Grupo' if is_group else 'Contato'} - chat_lid: {chat_lid}, telefone: {telefone}"
                 }
-                result = await db.db.contatos.insert_one(contato_data)
-                contato_data["_id"] = result.inserted_id
-                contato = contato_data
-                logger.info(f"✅ Contato criado com ID: {result.inserted_id}")
+                try:
+                    result = await db.db.contatos.insert_one(contato_data)
+                    contato_data["_id"] = result.inserted_id
+                    contato = contato_data
+                    logger.info(f"✅ Contato criado com ID: {result.inserted_id}")
+                except DuplicateKeyError:
+                    # CORRIDA ENTRE DUAS MENSAGENS (08/12/2026)
+                    #
+                    # O cliente manda "Oi" e "Bom dia" em dois segundos.
+                    # Os dois webhooks rodam ao mesmo tempo, os dois
+                    # procuram o contato, os dois não acham, e os dois
+                    # tentam inserir. O segundo batia no índice único e
+                    # levantava E11000 — que subia pelo `raise` lá
+                    # embaixo e DERRUBAVA O PROCESSAMENTO INTEIRO da
+                    # mensagem. O cliente escrevia e ninguém respondia.
+                    #
+                    # Estava no log de hoje, duas vezes:
+                    #   "E11000 duplicate key error collection:
+                    #    yup_customer_service.contatos"
+                    #
+                    # Não é erro: é a prova de que o contato JÁ existe.
+                    # Relê e segue — exatamente o que teria acontecido se
+                    # as duas mensagens tivessem chegado em ordem.
+                    logger.info("↩️ Contato criado por outra mensagem ao mesmo tempo — relendo.")
+                    contato = None
+                    for filtro in (
+                        {"chat_lid": chat_lid} if chat_lid else None,
+                        {"telefone": telefone} if telefone else None,
+                    ):
+                        if not filtro:
+                            continue
+                        contato = await db.db.contatos.find_one(filtro)
+                        if contato:
+                            break
+                    if not contato:
+                        # Índice único em outro campo, ou o documento
+                        # sumiu entre o erro e a releitura. Aí sim é
+                        # erro de verdade.
+                        raise
             
             return self._format_contato(contato)
             
