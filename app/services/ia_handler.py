@@ -948,8 +948,25 @@ FERRAMENTAS = [
                 "properties": {
                     "termo": {
                         "type": "string",
-                        "description": "O que procurar. Ex.: 'caderno tilibra 10 materias', 'cola bastao', '26705'.",
-                    }
+                        "description": "O produto, sem a marca. Ex.: 'caderno 10 materias', 'cola bastao', '26705'.",
+                    },
+                    "marca": {
+                        "type": "string",
+                        "description": (
+                            "Marca que o cliente pediu, quando ele pedir uma. "
+                            "Ex.: 'tem caderno da Tilibra?' -> termo='caderno', marca='Tilibra'. "
+                            "Marca é filtro: se não tiver dessa marca, a resposta diz isso em vez "
+                            "de oferecer outra."
+                        ),
+                    },
+                    "preco_maximo": {
+                        "type": "number",
+                        "description": (
+                            "Teto de preço em reais, quando o cliente pedir mais barato ou "
+                            "der um limite. Ex.: 'tem até 20 reais?' -> 20. 'Tem mais barato?' "
+                            "-> o valor da opção mais barata que você já mostrou."
+                        ),
+                    },
                 },
                 "required": ["termo"],
             },
@@ -2140,7 +2157,11 @@ async def ia_responder(
                                  "instrucao": "Pare de procurar e pergunte ao "
                                               "cliente a marca ou o tipo exato."}
                 else:
-                    resultado = await ia_catalogo.buscar_produto(args.get("termo", ""))
+                    resultado = await ia_catalogo.buscar_produto(
+                        args.get("termo", ""),
+                        marca=args.get("marca") or "",
+                        preco_maximo=args.get("preco_maximo"),
+                    )
                     for _o in (resultado.get("opcoes") or []):
                         _c = str(_o.get("codigo") or "")
                         if _c and _c not in codigos_a_confirmar:
