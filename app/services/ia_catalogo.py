@@ -414,6 +414,109 @@ _MARCAS_GENERICAS = {
 }
 
 
+# ---------------------------------------------------------------------- #
+# Estampas (licenças) — o que o cliente pede e o cadastro escreve de
+# outro jeito
+# ---------------------------------------------------------------------- #
+#
+# POR QUE ISTO EXISTE (14/12/2026, apontado pelo Pablo)
+#
+# Medido no catálogo real da loja, no mesmo dia:
+#     "homem aranha" -> 63 itens (DAC, PLASUTIL, HASBRO, TOYNG...)
+#     "spider"       -> 75 itens (LUXCEL, ZONA CRIATIVA, TILIBRA, MOLIN...)
+# São conjuntos QUASE DISJUNTOS do mesmo personagem. Quem escrevia
+# "homem aranha" não via as 75 mochilas e cadernos cadastrados como
+# "SPIDER MAN", e quem escrevia "spiderman" não via os 63 brinquedos
+# cadastrados em português. Metade da licença ficava invisível em cada
+# pergunta — e isso é venda perdida, não detalhe de busca.
+#
+# A estampa também NÃO é marca. No cadastro a marca é o fabricante (DAC,
+# Luxcel, Tilibra); a estampa está no meio do nome do produto. Tratar
+# estampa como marca filtra pelo fabricante errado e esconde o resto.
+#
+# Cada grupo é uma lista de como aquela licença aparece — na boca do
+# cliente e no cadastro. A primeira forma é só o rótulo; todas valem
+# igual na busca.
+ESTAMPAS = (
+    ("homem aranha", "homem-aranha", "spider man", "spiderman", "spider-man"),
+    ("hot wheels", "hotwheels", "hot-wheels"),
+    ("mickey", "mickey mouse", "minnie", "minnie mouse"),
+    ("frozen", "elsa", "olaf"),
+    ("barbie",),
+    ("batman",),
+    ("liga da justica", "justice league"),
+    ("vingadores", "avengers", "marvel"),
+    ("patrulha canina", "paw patrol"),
+    ("moranguinho", "strawberry shortcake"),
+    ("turma da monica", "monica"),
+    ("stitch", "lilo e stitch"),
+    ("naruto",),
+    ("harry potter",),
+    ("gato de botas", "puss in boots"),
+    ("star wars", "guerra nas estrelas"),
+    ("capitao america", "captain america"),
+    ("ladybug", "miraculous"),
+    ("sonic",),
+    ("minecraft",),
+    ("pokemon",),
+    ("unicornio",),
+)
+
+# Quantas páginas cada forma ALTERNATIVA varre. A forma que o cliente
+# escreveu varre tudo (MAX_PAGINAS); as outras entram para completar, e
+# duas páginas já trazem 1.000 itens de cada — mais do que qualquer
+# licença tem na loja. Sem teto, uma busca de estampa custaria quatro
+# varreduras inteiras.
+MAX_PAGINAS_VARIANTE = 2
+
+
+def _estampa_pedida(termo_normalizado: str) -> tuple:
+    """O grupo de estampa que o cliente citou, ou vazio."""
+    for grupo in ESTAMPAS:
+        for forma in grupo:
+            if re.search(
+                rf"(?<![a-z0-9]){re.escape(forma)}(?![a-z0-9])", termo_normalizado
+            ):
+                return grupo
+    return ()
+
+
+def _termos_da_estampa(termo: str) -> List[str]:
+    """
+    O mesmo pedido, escrito de todas as formas que o cadastro usa.
+
+    "caderno do homem aranha" ->
+        ["caderno do homem aranha", "caderno do spider man",
+         "caderno do spiderman", ...]
+
+    O resto da frase é preservado: quem pediu CADERNO continua pedindo
+    caderno em todas as formas, senão a união viraria a licença inteira.
+    """
+    base = _normalizar(termo)
+    grupo = _estampa_pedida(base)
+    if not grupo:
+        return []
+
+    usada = next(
+        (f for f in grupo
+         if re.search(rf"(?<![a-z0-9]){re.escape(f)}(?![a-z0-9])", base)),
+        "",
+    )
+    if not usada:
+        return []
+
+    saida = []
+    for forma in grupo:
+        if forma == usada:
+            continue
+        alternativo = re.sub(
+            rf"(?<![a-z0-9]){re.escape(usada)}(?![a-z0-9])", forma, base
+        )
+        if alternativo != base and alternativo not in saida:
+            saida.append(alternativo)
+    return saida
+
+
 def _chave(texto: str) -> str:
     """
     Forma comparável de um nome de marca: sem acento, sem caixa e sem
@@ -466,6 +569,12 @@ def _marca_pedida(
     for m in sorted(candidatas, key=len, reverse=True):
         mn = _chave(m)
         if len(mn) < 3 or mn in _MARCAS_GENERICAS:
+            continue
+        # Estampa não é marca: se "Hot Wheels" ou "Marvel" estiver no
+        # campo de marca de algum cadastro, filtrar por ele jogaria fora
+        # o resto da licença — que é o gargalo que este arquivo acabou
+        # de resolver logo acima.
+        if _estampa_pedida(mn):
             continue
         if re.search(rf"(?<![a-z0-9]){re.escape(mn)}(?![a-z0-9])", termo_norm):
             return m
@@ -786,6 +895,32 @@ async def buscar_produto(
             if len(produtos) < MAX_CANDIDATOS:
                 break
 
+        # --- UNIÃO DAS FORMAS DA ESTAMPA (14/12/2026). Ver ESTAMPAS.
+        #
+        # "homem aranha" e "spider man" são o mesmo personagem e dois
+        # conjuntos quase disjuntos no cadastro. Buscar só o que o
+        # cliente escreveu mostrava metade da licença. Aqui as outras
+        # formas entram e completam, sem repetir código.
+        alternativos = _termos_da_estampa(termo_usado)
+        if alternativos:
+            vistos_cod = {p.get("codigo") for p in achados}
+            for outro in alternativos:
+                for pagina in range(1, MAX_PAGINAS_VARIANTE + 1):
+                    lote = await _get(
+                        "/estoque/produtos/buscar",
+                        {"termo": outro, "limite": MAX_CANDIDATOS, "pagina": pagina},
+                    )
+                    if lote is None:
+                        break
+                    produtos = lote.get("produtos") or {}
+                    for codigo, bruto in produtos.items():
+                        if codigo in vistos_cod or not _ativo(bruto):
+                            continue
+                        vistos_cod.add(codigo)
+                        achados.append(_resumir(codigo, bruto))
+                    if len(produtos) < MAX_CANDIDATOS:
+                        break
+
         if not achados:
             continue
 
@@ -818,6 +953,7 @@ async def buscar_produto(
         # este ramo a busca seguia como se a marca nunca tivesse sido
         # pedida — devolvendo outras marcas como se fossem a pedida.
         # Era exatamente o caso que o Pablo apontou (09/12/2026).
+        da_marca: List[Dict[str, Any]] = []
         pedida_inexistente = (
             bool((marca or "").strip()) and not marca_alvo and bool(com_preco)
         )
@@ -829,28 +965,54 @@ async def buscar_produto(
             if da_marca:
                 com_preco = da_marca
             else:
-                marca_alvo = marca_alvo or (marca or "").strip().upper()
-                # Não existe dessa marca com saldo. Dizer isso é melhor
-                # que empurrar outra marca e o cliente descobrir em casa.
-                outras = _marcas_com_saldo(com_preco)
-                return {
-                    "ok": True,
-                    "termo_usado": termo_usado,
-                    "marca_pedida": marca_alvo,
-                    "total": dados.get("total_encontrados", len(achados)),
-                    "disponiveis": 0,
-                    "opcoes": [],
-                    "marcas_com_saldo": outras,
-                    "instrucao": (
-                        f"Hoje não dá para oferecer esse produto da marca "
-                        f"{marca_alvo}. Diga que no momento não trabalha com essa "
-                        f"marca nesse item — sem falar em estoque, em 'acabou' ou "
-                        f"em quantidade. Não ofereça outra marca como se fosse "
-                        f"{marca_alvo}. Pergunte se ela aceita outra, citando: "
-                        + (", ".join(outras) if outras else "nenhuma no momento")
-                        + ". Só busque de novo depois que ela responder."
-                    ),
-                }
+                # ANTES DE DIZER "NÃO TEMOS DESSA MARCA": PODE SER ESTAMPA.
+                #
+                # 14/12/2026, conversa real do Luís: ele pediu caderno do
+                # VASCO, o modelo mandou isso como `marca`, e a resposta
+                # saiu "não temos cadernos da marca Vasco" seguida de
+                # MAXIMA, JANDAIA, TILIBRA. O cliente teve que corrigir a
+                # Peper: "Vasco não é a marca, é a estampa". E o caderno
+                # do Vasco existia na loja.
+                #
+                # A regra é genérica de propósito — não depende de lista:
+                # se a palavra aparece no NOME de produtos que podem ser
+                # vendidos, então ela descreve o produto, não o
+                # fabricante. Vale para time, personagem, licença e para
+                # o que ainda nem existe no catálogo.
+                alvo_txt = _chave(marca or marca_alvo or "")
+                por_nome = [
+                    p for p in com_preco
+                    if alvo_txt and alvo_txt in _chave(p.get("descricao") or "")
+                ] if alvo_txt else []
+                if por_nome:
+                    com_preco = por_nome
+                    marca_alvo = ""  # não é marca: não anuncie como marca
+                    da_marca = por_nome
+
+        if marca_alvo and not da_marca:
+            marca_alvo = marca_alvo or (marca or "").strip().upper()
+            # Não existe dessa marca com saldo. Dizer isso é melhor
+            # que empurrar outra marca e o cliente descobrir em casa.
+            outras = _marcas_com_saldo(com_preco)
+            return {
+                "ok": True,
+                "termo_usado": termo_usado,
+                "marca_pedida": marca_alvo,
+                "total": dados.get("total_encontrados", len(achados)),
+                "disponiveis": 0,
+                "opcoes": [],
+                "marcas_com_saldo": outras,
+                "instrucao": (
+                    f"Hoje não dá para oferecer esse produto da marca "
+                    f"{marca_alvo}. Diga que no momento não trabalha com essa "
+                    f"marca nesse item — sem falar em estoque, em 'acabou' ou "
+                    f"em quantidade. Não ofereça outra marca como se fosse "
+                    f"{marca_alvo}. Pergunte se ela aceita outra, citando: "
+                    + (", ".join(outras) if outras else "nenhuma no momento")
+                    + ". Só busque de novo depois que ela responder."
+                ),
+            }
+
 
         # --- TETO DE PREÇO: "tem mais barato?" / "até R$ X"
         if preco_maximo and com_preco:

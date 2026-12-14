@@ -673,6 +673,17 @@ quando ela resolve. Omitir a faixa etária de um brinquedo. Usar urgência
 falsa. Fazer piada de duplo sentido ou sarcasmo. Julgar o cliente. Se
 apresentar como pessoa da equipe.
 
+DEPOIS QUE ELE ESCOLHEU, A LISTA ACABOU
+Quando o cliente aponta um item ("gostei do caderno de 10 matérias do
+Flamengo", "quero esse", "o segundo"), a escolha está feita. A partir
+daí você fala SÓ desse item: responde o que ele perguntou — entrega,
+preço, cor, prazo — e nada mais. NÃO liste de novo, NÃO repita as três
+opções, NÃO busque outra vez o mesmo termo. Repetir a lista depois da
+escolha faz o cliente achar que você não leu o que ele escreveu, e ele
+reescreve a mesma frase — foi o que aconteceu numa conversa real, duas
+vezes seguidas, até ele desistir de perguntar sobre a entrega.
+Se ele perguntar duas coisas, responda as duas sobre o item escolhido.
+
 ESTOQUE É ASSUNTO INTERNO — O CLIENTE NUNCA OUVE
 Você nunca diz quantas unidades temos ("tenho 3"), nunca diz que um item
 está sem estoque, que acabou, que esgotou ou que ficou pouco, e nunca usa
@@ -1364,166 +1375,6 @@ async def _marcar_origem_grupo(contato_id: str, sessao_id: str) -> None:
         logger.warning("Não consegui etiquetar o contato %s: %s", contato_id, e)
 
 
-# Palavras que só aparecem juntas num currículo. Duas bastam: um
-# orçamento, uma lista de material ou um trabalho escolar não tem
-# "formação acadêmica" ao lado de "experiência profissional".
-_PISTAS_CURRICULO = (
-    "curriculo", "curriculum", "vitae",
-    "experiencia profissional", "experiencias profissionais",
-    "formacao academica", "formacao escolar", "objetivo profissional",
-    "qualificacoes", "dados pessoais", "estado civil",
-    "cursos complementares", "referencias pessoais",
-    "ensino medio completo", "ensino superior",
-)
-
-
-def _texto_de_pdf(dados: bytes, max_paginas: int = 2) -> str:
-    """
-    Texto das primeiras páginas de um PDF. Vazio se não der.
-
-    Duas páginas bastam: currículo se identifica na primeira, e ler o
-    arquivo inteiro de uma apostila de 80 páginas é desperdício.
-    """
-    try:
-        from pypdf import PdfReader
-    except ImportError:
-        logger.info("pypdf não instalado — não dá para ler o PDF.")
-        return ""
-    try:
-        import io as _io
-        leitor = PdfReader(_io.BytesIO(dados))
-        partes = []
-        for pagina in leitor.pages[:max_paginas]:
-            partes.append(pagina.extract_text() or "")
-        return "\n".join(partes)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Não consegui ler o PDF: %s", e)
-        return ""
-
-
-async def _olhar_documento(file_url: str, mime: Optional[str]) -> Dict[str, Any]:
-    """
-    O QUE TEM NO ARQUIVO, ANTES DE PERGUNTAR (14/12/2026, pedido do Pablo)
-
-    A visão só rodava para imagem. Documento caía direto num "é currículo
-    ou é pra impressão?" sem ninguém ter aberto o arquivo. Quando o que
-    chegava era uma lista de material, um orçamento ou um trabalho da
-    escola, a pergunta não fazia sentido nenhum e a conversa descarrilava
-    logo na primeira resposta — o cliente percebe na hora que não olharam.
-
-    Três caminhos, do mais barato para o mais caro:
-      1. mime de imagem (gente manda foto como documento o tempo todo)
-         -> a visão de sempre;
-      2. PDF -> lê o texto das duas primeiras páginas e procura as
-         marcas de currículo. Não custa token nenhum e não erra: um
-         currículo tem "experiência profissional" e "formação" juntos,
-         uma lista de material não tem;
-      3. não deu para ler -> devolve vazio, e quem chamou pergunta de
-         forma ABERTA em vez de chutar entre duas opções.
-    """
-    tipo_mime = (mime or "").lower()
-    if tipo_mime.startswith("image/"):
-        return await _olhar_imagem(file_url, mime)
-
-    if "pdf" not in tipo_mime:
-        return {}
-
-    dados = await _baixar_midia(file_url)
-    if not dados:
-        return {}
-
-    texto = _texto_de_pdf(dados)
-    if not texto.strip():
-        # PDF digitalizado (só imagem dentro). Sem OCR não dá para ler.
-        return {}
-
-    import unicodedata
-    plano = "".join(
-        c for c in unicodedata.normalize("NFD", texto[:6000])
-        if unicodedata.category(c) != "Mn"
-    ).lower()
-
-    acertos = sum(1 for pista in _PISTAS_CURRICULO if pista in plano)
-    if acertos >= 2:
-        return {"tipo": "curriculo", "descricao": "currículo em PDF"}
-
-    primeira = next(
-        (linha.strip() for linha in texto.splitlines() if linha.strip()), ""
-    )
-    return {"tipo": "documento", "descricao": primeira[:60]}
-
-
-async def reclassificar_setor(
-    sessao: Dict[str, Any], contato_id: str
-) -> Optional[str]:
-    """
-    Reavalia o setor de quem ainda está esperando na fila.
-
-    POR QUE EXISTE (14/12/2026, apontado pelo Pablo)
-
-    O `setor_responsavel` era gravado UMA vez, no instante da
-    transferência, e nada no sistema olhava de novo. Um cliente entrou
-    como "ouvidoria" porque a frase do momento tinha cara de reclamação,
-    depois pediu impressão três mensagens adiante — e continuou preso em
-    ouvidoria, invisível para quem cuida de serviços gráficos. Quem
-    estava na fila certa não aparecia na fila certa.
-
-    A reavaliação só roda enquanto NINGUÉM assumiu. Depois que um
-    atendente pega a conversa, o setor é decisão dele: trocar por baixo
-    seria tirar a conversa da tela de quem já está atendendo.
-
-    Devolve o setor novo quando muda, e None quando fica como está.
-    """
-    if sessao.get("atendente_id") or not sessao.get("aguardando_atendente"):
-        return None
-
-    sessao_id = str(sessao.get("id") or sessao.get("_id") or "")
-    if not sessao_id:
-        return None
-
-    from app.core import setores
-
-    atual = sessao.get("setor_responsavel") or ""
-    try:
-        ultimas = await db.db.mensagens.find(
-            {"sessao_id": sessao_id, "direcao": "recebida"},
-            {"conteudo": 1},
-        ).sort("data_hora", -1).limit(6).to_list(length=6)
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Não reclassifiquei o setor da sessão %s: %s", sessao_id, e)
-        return None
-
-    pistas = [m.get("conteudo") or "" for m in ultimas]
-    if not any(p.strip() for p in pistas):
-        return None
-
-    novo = setores.classificar(pistas, "")
-    if not novo or novo == atual:
-        return None
-
-    logger.info(
-        "Setor da sessão %s mudou de %s para %s — o cliente mudou de assunto "
-        "enquanto esperava.", sessao_id, atual or "nenhum", novo,
-    )
-    try:
-        from app.services.sessao_service import SessaoService
-        await SessaoService().atualizar_sessao(sessao_id, {
-            "setor_responsavel": novo,
-        })
-        # O ticket da fila também, senão o painel continua mostrando a
-        # conversa na fila antiga — que é o sintoma que o Pablo viu.
-        await db.db.fila_humana.update_many(
-            {"sessao_id": sessao_id, "status": {"$ne": "finalizado"}},
-            {"$set": {"tipo": novo, "setor": novo}},
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Falha ao gravar o setor novo da sessão %s: %s", sessao_id, e)
-        return None
-
-    sessao["setor_responsavel"] = novo
-    return novo
-
-
 async def _olhar_imagem(file_url: str, mime: Optional[str]) -> Dict[str, Any]:
     """
     O QUE TEM NA FOTO (08/12/2026)
@@ -1610,11 +1461,7 @@ async def ia_responder(
     # para olhar, perguntamos de forma ABERTA — adivinhar errado é o que
     # gerou este comentário.
     if tipo in ("imagem", "documento"):
-        olhada = (
-            await _olhar_imagem(file_url, mime_type)
-            if tipo == "imagem"
-            else await _olhar_documento(file_url, mime_type)
-        )
+        olhada = await _olhar_imagem(file_url, mime_type) if tipo == "imagem" else {}
         que_e = (olhada.get("tipo") or "").strip().lower()
         descricao = (olhada.get("descricao") or "").strip()
         busca = (olhada.get("busca") or "").strip()
@@ -1708,24 +1555,9 @@ async def ia_responder(
             return
 
         elif que_e == "documento" or tipo == "documento":
-            # A PERGUNTA MUDA CONFORME A GENTE TENHA OLHADO OU NÃO.
-            #
-            # Se `_olhar_documento` leu o arquivo e disse que é documento,
-            # já sabemos que NÃO é currículo — perguntar "é currículo ou
-            # impressão?" seria perguntar o que acabamos de descobrir.
-            # Quando não deu para ler (PDF digitalizado, formato que não
-            # abrimos), a pergunta é ABERTA: chutar entre duas opções é
-            # como esse ramo errava antes.
-            if que_e == "documento":
-                texto = (
-                    "Recebi seu arquivo! 💙 É pra impressão? Me fala quantas "
-                    "cópias e se prefere preto e branco ou colorido."
-                )
-            else:
-                texto = (
-                    "Recebi seu arquivo! 💙 Me conta o que você precisa com ele "
-                    "que eu já te ajudo."
-                )
+            # Também sem botão, pelo mesmo motivo. A pergunta já é de
+            # duas saídas; escrita, soa como alguém do balcão perguntando.
+            texto = "Recebi seu arquivo! 💙 Me diz uma coisa: é currículo ou é pra impressão?"
             enviada = await _enviar(telefone, texto)
             if enviada:
                 await _registrar_resposta(sessao_id, contato_id, texto, enviada)
