@@ -666,9 +666,42 @@ def _pede_idade(itens: List[Dict[str, Any]], termo_normalizado: str) -> bool:
     return brinquedos >= len(itens) / 2
 
 
-def _ja_pedido(termo_normalizado: str, valores: List[str]) -> bool:
-    """O cliente já disse esse eixo? Então não perguntar de novo."""
-    return any(_normalizar(v) in termo_normalizado for v in valores)
+def _ja_pedido(
+    termo_normalizado: str,
+    grupos: List[Dict[str, Any]],
+    total: int,
+    cobre_sozinho: float = 0.70,
+) -> bool:
+    """
+    O cliente já disse esse eixo — e dizer já resolveu?
+
+    POR QUE MUDOU (14/12/2026, o caso do Hot Wheels)
+
+    A versão anterior olhava só se a palavra do cliente aparecia em algum
+    valor do eixo e, nesse caso, descartava a pergunta inteira. No
+    cadastro da Yup "Hot Wheels" é um TIPO (os carrinhos), ao lado de
+    "Pistas e Lançadores", "Mochila Infantil" e "Mochila de Costas".
+    Então quem escrevia "hot wheels" fazia o código concluir "ele já
+    disse o tipo" e engolir a única pergunta que importava.
+
+    Sobrava o eixo MARCA — e quem pediu Hot Wheels ouvia "é da Mattel,
+    Luxcel, Fun, Tilibra ou Diplomata?", que não quer dizer nada para
+    ele. Enquanto isso os 37 carrinhos, a partir de R$ 15,00, ficavam
+    atrás de uma faixa que começava em R$ 64,99.
+
+    Agora o eixo só é descartado quando o que o cliente citou REALMENTE
+    resolve — cobre a maior parte do resultado. Se o termo bate com um
+    grupo mas sobram outros com volume, a pergunta continua de pé: é
+    justamente aí que ela vale mais.
+    """
+    if not grupos or total <= 0:
+        return False
+    casados = sum(
+        g.get("qtd") or 0
+        for g in grupos
+        if _normalizar(g.get("valor") or "") in termo_normalizado
+    )
+    return casados >= total * cobre_sozinho
 
 
 # Regra de SEGUIMENTO (09/12/2026, apontado pelo Pablo)
@@ -913,10 +946,21 @@ async def buscar_produto(
                 classificados = sum(g["qtd"] for g in grupos)
                 if eixo != "idade" and classificados < len(com_preco) * COBERTURA_MINIMA:
                     continue
-                if len(grupos) > 1 and not _ja_pedido(termo_norm, valores):
+                if len(grupos) > 1 and not _ja_pedido(
+                    termo_norm, grupos, len(com_preco)
+                ):
                     perguntar.append({
                         "eixo": eixo,
                         "opcoes": valores,
+                        # O preço de entrada de cada grupo. É o que
+                        # transforma "é carrinho, pista ou mochila?" em
+                        # "carrinho a partir de R$ 15, pista a partir de
+                        # R$ 54,99" — a pergunta que já vende.
+                        "a_partir_de": {
+                            g["valor"]: g.get("a_partir_de")
+                            for g in grupos[:MAX_FACETAS]
+                            if g.get("a_partir_de")
+                        },
                         # Quanto esse eixo ainda deixa de fora: ajuda a IA a
                         # saber se vale insistir ou já pode listar.
                         "grupos": len(grupos),
@@ -940,8 +984,24 @@ async def buscar_produto(
             )
 
         if perguntar:
-            menor = f"{com_preco[0]['preco']:.2f}".replace(".", ",")
             primeiro = perguntar[0]
+            # A LINHA DE VALOR SAI DO GRUPO, NÃO DO CONJUNTO (14/12/2026).
+            #
+            # `com_preco[0]` é o mais barato do melhor nível de
+            # relevância — que no caso do Hot Wheels era o ioiô de
+            # R$ 64,99, enquanto o carrinho saía por R$ 15,00. Dizer "a
+            # partir de R$ 64,99" fazia a loja parecer quatro vezes mais
+            # cara do que é. Com o preço por grupo a frase vira
+            # "carrinho a partir de R$ 15, pista a partir de R$ 54,99",
+            # que é verdade e ainda ajuda o cliente a escolher.
+            faixa_grupo = primeiro.get("a_partir_de") or {}
+            if faixa_grupo:
+                menor = "; ".join(
+                    f"{k} a partir de R$ " + f"{v:.2f}".replace(".", ",")
+                    for k, v in list(faixa_grupo.items())[:3]
+                )
+            else:
+                menor = "R$ " + f"{min(p['preco'] for p in com_preco):.2f}".replace(".", ",")
             segundo = perguntar[1]["eixo"] if len(perguntar) > 1 else ""
             exemplos = ", ".join(primeiro["opcoes"][:3])
             convite = (
@@ -954,7 +1014,7 @@ async def buscar_produto(
                 f"UM ponto de interrogação na mensagem, nunca dois: com duas "
                 f"perguntas o cliente responde só a última e o filtro mais forte "
                 f"se perde. Monte assim: "
-                f"(1) a linha de valor, 'a partir de R$ {menor}'; "
+                f"(1) a linha de valor: {menor}; "
                 f"(2) UMA pergunta sobre {primeiro['eixo']}, oferecendo "
                 f"{exemplos} — traduzido para a fala do cliente, nunca o nome do "
                 f"cadastro; "
