@@ -407,6 +407,15 @@ _MARCAS_GENERICAS = {
 }
 
 
+def _chave(texto: str) -> str:
+    """
+    Forma comparável de um nome de marca: sem acento, sem caixa e sem
+    pontuação. "Faber-Castell", "faber castell" e "FABER/CASTELL" viram
+    a mesma coisa — senão o filtro erra por causa de um hífen.
+    """
+    return re.sub(r"[^a-z0-9]+", " ", _normalizar(texto)).strip()
+
+
 def _marca_pedida(
     marca_param: str, termo: str, itens: List[Dict[str, Any]]
 ) -> str:
@@ -433,22 +442,22 @@ def _marca_pedida(
     if not candidatas:
         return ""
 
-    alvo = _normalizar(marca_param or "")
+    alvo = _chave(marca_param or "")
     if alvo:
         # Exato primeiro: quem digita "Faber" quer FABER, não FABER CASTELL.
         for m in candidatas:
-            if _normalizar(m) == alvo:
+            if _chave(m) == alvo:
                 return m
         for m in sorted(candidatas, key=len, reverse=True):
-            mn = _normalizar(m)
-            if alvo in mn or mn in alvo:
+            mn = _chave(m)
+            if mn and (alvo in mn or mn in alvo):
                 return m
 
-    termo_norm = _normalizar(termo)
+    termo_norm = _chave(termo)
     # Da mais específica para a mais genérica: "faber castell" tem que
     # ganhar de "faber", senão o filtro escolhe a marca errada.
     for m in sorted(candidatas, key=len, reverse=True):
-        mn = _normalizar(m)
+        mn = _chave(m)
         if len(mn) < 3 or mn in _MARCAS_GENERICAS:
             continue
         if re.search(rf"(?<![a-z0-9]){re.escape(mn)}(?![a-z0-9])", termo_norm):
@@ -763,14 +772,23 @@ async def buscar_produto(
         # Lista vazia cai direto no bloco de "nada vendável" mais abaixo:
         # filtrar o vazio só criaria IndexError nos ramos de fallback.
         marca_alvo = _marca_pedida(marca, termo, com_preco) if com_preco else ""
-        if marca_alvo:
+        # Marca que a loja não tem DESTE produto em nenhuma opção: o
+        # `_marca_pedida` devolve vazio porque não há candidata, e sem
+        # este ramo a busca seguia como se a marca nunca tivesse sido
+        # pedida — devolvendo outras marcas como se fossem a pedida.
+        # Era exatamente o caso que o Pablo apontou (09/12/2026).
+        pedida_inexistente = (
+            bool((marca or "").strip()) and not marca_alvo and bool(com_preco)
+        )
+        if marca_alvo or pedida_inexistente:
             da_marca = [
                 p for p in com_preco
-                if _marca(p.get("descricao") or "") == marca_alvo
+                if marca_alvo and _marca(p.get("descricao") or "") == marca_alvo
             ]
             if da_marca:
                 com_preco = da_marca
             else:
+                marca_alvo = marca_alvo or (marca or "").strip().upper()
                 # Não existe dessa marca com saldo. Dizer isso é melhor
                 # que empurrar outra marca e o cliente descobrir em casa.
                 outras = _marcas_com_saldo(com_preco)
