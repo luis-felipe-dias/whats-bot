@@ -407,6 +407,15 @@ async def process_webhook_message(chat_lid: str, telefone: str, identificador: s
                         )
                         return
 
+                # O cliente continua escrevendo enquanto espera. Se o
+                # assunto mudou, o setor muda junto — enquanto ninguem
+                # assumiu. Ver reclassificar_setor() no ia_handler.
+                try:
+                    from app.services.ia_handler import reclassificar_setor
+                    await reclassificar_setor(sessao, str(contato.get("id") or ""))
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Nao reclassifiquei o setor: %s", e)
+
                 # Contato manual nunca volta para a Peper: nao ha para onde
                 # devolver. A conversa segue na fila, esperando uma pessoa.
                 await sessao_service.cliente_enviou_mensagem(sessao["id"])
