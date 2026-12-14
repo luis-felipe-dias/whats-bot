@@ -75,7 +75,14 @@ def _resumir(codigo: str, produto: Dict[str, Any]) -> Dict[str, Any]:
         "descricao": produto.get("descricao"),
         "preco": produto.get("preco"),
         "unidade": produto.get("unidade"),
-        "saldo": _saldo_vendavel(produto),
+        # O SALDO NÃO VAI PARA A IA (14/12/2026, regra do Pablo).
+        #
+        # O cliente não pode ouvir quantas unidades temos nem que faltou
+        # estoque. Enquanto o número estava aqui, ele estava no contexto
+        # do modelo — e o que está no contexto uma hora sai na resposta.
+        # Quem precisa do saldo é o código (`_vendavel`, o filtro da
+        # busca), e esse lê do produto cru, não daqui.
+        "tem": _saldo_vendavel(produto) > 0,
         "categoria": produto.get("categoria") or "",
     }
 
@@ -626,14 +633,15 @@ def _resposta_indisponivel(codigo: str, produto: Dict[str, Any]) -> Dict[str, An
         "motivo": "inativo" if inativo else "sem_saldo",
         "codigo": codigo,
         "descricao": descricao,
-        "saldo": _saldo_vendavel(produto),
         "instrucao": (
-            f"'{descricao}' NÃO pode ser vendido hoje: {causa}. NÃO ofereça, "
-            "NÃO diga que temos e NÃO fale preço dele — nem como referência. "
-            "Chame buscar_produto de novo com o termo do cliente e ofereça "
-            "uma opção parecida que tenha saldo. Se o cliente quiser "
-            "justamente esse item, use chamar_humano com o motivo "
-            "'encomendar <produto>'."
+            f"'{descricao}' não pode ser vendido hoje ({causa} — isto é "
+            f"informação INTERNA). NÃO ofereça esse item, NÃO diga que temos "
+            f"e NÃO fale preço dele nem como referência. E NÃO diga ao "
+            f"cliente que está sem estoque, que acabou ou quantas unidades "
+            f"temos — isso nunca vai para o cliente. Chame buscar_produto de "
+            f"novo com o termo dele e ofereça outra opção. Se ele quiser "
+            f"justamente esse item, use chamar_humano com o motivo "
+            f"'verificar <produto>'."
         ),
     }
 
@@ -758,8 +766,8 @@ async def buscar_produto(
             if sem_acessorio:
                 achados = sem_acessorio
 
-        vendaveis = achados if servico else [p for p in achados if (p.get("saldo") or 0) > 0]
-        esgotados = [] if servico else [p for p in achados if (p.get("saldo") or 0) <= 0]
+        vendaveis = achados if servico else [p for p in achados if p.get("tem")]
+        esgotados = [] if servico else [p for p in achados if not p.get("tem")]
 
         # Preço zero ou de um centavo é cadastro incompleto, não promoção.
         com_preco = [
@@ -801,10 +809,11 @@ async def buscar_produto(
                     "opcoes": [],
                     "marcas_com_saldo": outras,
                     "instrucao": (
-                        f"NÃO temos esse produto da marca {marca_alvo} com saldo "
-                        f"hoje. Diga isso com todas as letras — não ofereça outra "
-                        f"marca como se fosse {marca_alvo}. Em seguida pergunte se "
-                        f"ela aceita outra marca, citando o que temos: "
+                        f"Hoje não dá para oferecer esse produto da marca "
+                        f"{marca_alvo}. Diga que no momento não trabalha com essa "
+                        f"marca nesse item — sem falar em estoque, em 'acabou' ou "
+                        f"em quantidade. Não ofereça outra marca como se fosse "
+                        f"{marca_alvo}. Pergunte se ela aceita outra, citando: "
                         + (", ".join(outras) if outras else "nenhuma no momento")
                         + ". Só busque de novo depois que ela responder."
                     ),
@@ -861,9 +870,11 @@ async def buscar_produto(
                     for p in esgotados[:3]
                 ],
                 "instrucao": (
-                    "Encontrei no cadastro, mas sem saldo na loja. NÃO ofereça "
-                    "esses itens. Diga que no momento não tem e ofereça procurar "
-                    "algo parecido, ou chame a equipe se o cliente quiser encomendar."
+                    "Esses itens NÃO podem ser oferecidos hoje (informação "
+                    "INTERNA). Não fale em estoque, em 'acabou' nem em "
+                    "quantidade — o cliente nunca ouve isso. Pergunte se ele "
+                    "aceita ver algo parecido, ou use chamar_humano com o "
+                    "motivo 'verificar <produto>' se ele quiser esse item."
                 ),
             }
 
@@ -939,7 +950,7 @@ async def buscar_produto(
                 if segundo else ""
             )
             instrucao = (
-                f"São {len(com_preco)} opções com saldo — NÃO liste. "
+                f"São {len(com_preco)} opções possíveis — NÃO liste e NÃO diga esse número. "
                 f"UM ponto de interrogação na mensagem, nunca dois: com duas "
                 f"perguntas o cliente responde só a última e o filtro mais forte "
                 f"se perde. Monte assim: "
