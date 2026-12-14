@@ -469,6 +469,78 @@ ESTAMPAS = (
 # varreduras inteiras.
 MAX_PAGINAS_VARIANTE = 2
 
+# ---------------------------------------------------------------------- #
+# Temas — quando o cliente pede a FAMÍLIA, não o personagem
+# ---------------------------------------------------------------------- #
+#
+# POR QUE ISTO EXISTE (14/12/2026, conversa real do Luís)
+#
+# Ele perguntou "de heróis teria apenas essa?" e a Peper ofereceu caneca
+# do CORINTHIANS e caneca DIAMOND. Nenhuma das duas é herói. O motivo é
+# simples: "herói" não existe no cadastro. Nenhum produto se chama
+# "caneca de herói" — se chama "caneca Spider Man", "caneca Batman".
+# A busca casou por aproximação e trouxe caneca qualquer.
+#
+# O cliente fala por família o tempo todo: heróis, princesas, times,
+# desenho. Aqui cada família vira a lista dos personagens que a loja
+# realmente tem, e a busca roda todos.
+#
+# Os nomes saem do mesmo vocabulário de ESTAMPAS sempre que possível,
+# para não existirem duas listas que divergem com o tempo.
+TEMAS = {
+    ("herois", "heroi", "super herois", "super heroi", "superheroi",
+     "marvel", "dc"): (
+        "homem aranha", "batman", "superman", "hulk", "capitao america",
+        "homem de ferro", "thor", "vingadores", "liga da justica",
+    ),
+    ("princesas", "princesa"): (
+        "frozen", "moana", "cinderela", "branca de neve", "rapunzel",
+        "ariel", "bela", "princesas",
+    ),
+    ("times", "time", "futebol", "clube"): (
+        "flamengo", "vasco", "corinthians", "palmeiras", "sao paulo",
+        "cruzeiro", "atletico", "gremio", "internacional", "santos",
+        "botafogo", "fluminense",
+    ),
+    ("desenho", "desenhos", "personagens", "personagem"): (
+        "mickey", "minnie", "patrulha canina", "turma da monica",
+        "stitch", "sonic", "pokemon", "naruto", "homem aranha", "frozen",
+    ),
+}
+
+# Quantos personagens de um tema entram na busca. Doze times × uma
+# varredura cada seria caro e inútil: as primeiras famílias já enchem as
+# três opções. Oito cobre o que a loja tem de verdade.
+MAX_PERSONAGENS_TEMA = 8
+
+
+def _termos_do_tema(termo: str) -> List[str]:
+    """
+    "caneca de herois" -> ["caneca de homem aranha", "caneca de batman", ...]
+
+    O resto do pedido é preservado: quem pediu CANECA continua pedindo
+    caneca de cada personagem, senão a busca viraria o catálogo inteiro
+    de heróis.
+    """
+    base = _normalizar(termo)
+    for rotulos, personagens in TEMAS.items():
+        for rotulo in rotulos:
+            if not re.search(
+                rf"(?<![a-z0-9]){re.escape(rotulo)}(?![a-z0-9])", base
+            ):
+                continue
+            saida = []
+            for nome in personagens[:MAX_PERSONAGENS_TEMA]:
+                alternativo = re.sub(
+                    rf"(?:de |do |da )?(?<![a-z0-9]){re.escape(rotulo)}(?![a-z0-9])",
+                    nome, base,
+                ).strip()
+                if alternativo and alternativo != base and alternativo not in saida:
+                    saida.append(alternativo)
+            return saida
+    return []
+
+
 
 def _estampa_pedida(termo_normalizado: str) -> tuple:
     """O grupo de estampa que o cliente citou, ou vazio."""
@@ -902,10 +974,18 @@ async def buscar_produto(
         # cliente escreveu mostrava metade da licença. Aqui as outras
         # formas entram e completam, sem repetir código.
         alternativos = _termos_da_estampa(termo_usado)
+        # Tema varre MENOS por forma: são até oito personagens, e duas
+        # páginas cada seriam dezesseis varreduras para montar três
+        # opções. Uma página por personagem já traz 500 itens — mais do
+        # que qualquer um deles tem na loja.
+        paginas_variante = MAX_PAGINAS_VARIANTE
+        if not alternativos:
+            alternativos = _termos_do_tema(termo_usado)
+            paginas_variante = 1
         if alternativos:
             vistos_cod = {p.get("codigo") for p in achados}
             for outro in alternativos:
-                for pagina in range(1, MAX_PAGINAS_VARIANTE + 1):
+                for pagina in range(1, paginas_variante + 1):
                     lote = await _get(
                         "/estoque/produtos/buscar",
                         {"termo": outro, "limite": MAX_CANDIDATOS, "pagina": pagina},
