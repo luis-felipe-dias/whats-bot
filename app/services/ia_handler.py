@@ -1623,6 +1623,29 @@ async def ia_responder(
 ) -> None:
     sessao_id = sessao["id"]
     contato_id = contato["id"]
+
+    # ETIQUETA DO GRUPO, SEM DEPENDER DE FOTO (17/12/2026, Pablo)
+    #
+    # `_menciona_grupo` ja existia, com a lista de jeitos de dizer
+    # ("vi no grupo", "voces postaram", "ta no grupo") - e era FUNCAO
+    # chamada so num ramo tardio de texto, depois de returns que a maioria
+    # das mensagens alcanca antes. Na pratica, marcar a origem dependia
+    # da FOTO ser classificada como "oferta". Aqui a checagem roda no
+    #
+    # Medindo hoje: 23 imagens recebidas, 2 viraram a pergunta do
+    # grupo, 0 contatos com origem gravada. Quem escreve "vi no
+    # grupo" sem mandar print - que e a maioria - nao era contado em
+    # lugar nenhum, e o numero que deveria justificar o grupo VIP
+    # nascia zerado.
+    #
+    # Aqui nao se deduz nada: so entra quem disse com todas as
+    # comeco, antes de qualquer return. E barato: `_marcar_origem_grupo`
+    # nao regrava quem ja esta marcado.
+    try:
+        if mensagem and _menciona_grupo(mensagem):
+            await _marcar_origem_grupo(contato_id, sessao_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Nao consegui marcar origem de grupo: %s", e)
     nome = contato.get("nome") or sessao.get("cliente_nome")
 
     # ---- Foto e documento: OLHAR ANTES DE FALAR (08/12/2026)

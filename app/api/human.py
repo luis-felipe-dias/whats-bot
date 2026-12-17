@@ -16,6 +16,24 @@ from bson import ObjectId
 from datetime import datetime, timedelta
 import logging
 
+
+def _ultima_do(ultima_msg, sessao):
+    return ultima_msg.get(str(sessao["_id"])) or {}
+
+
+def _ultima_e_do_cliente(ultima_msg, sessao) -> bool:
+    """A conversa parou numa fala do cliente: ninguem respondeu ainda."""
+    return _ultima_do(ultima_msg, sessao).get("direcao") == "recebida"
+
+
+def _espera_desde(ultima_msg, sessao):
+    """Quando o cliente falou pela ultima vez, se ainda nao houve resposta."""
+    u = _ultima_do(ultima_msg, sessao)
+    if u.get("direcao") != "recebida" or not u.get("quando"):
+        return None
+    return format_iso_brasilia(u["quando"])
+
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -90,6 +108,37 @@ async def listar_todas_sessoes(search: Optional[str] = None):
         sessoes = await db.db.sessoes.find(
             {"arquivada": {"$ne": True}}
         ).sort("ultima_interacao", -1).to_list(length=150)
+        # QUEM ESTA ESPERANDO DE VERDADE (17/12/2026, pedido do Pablo)
+        #
+        # `aguardando_atendente` so vira True quando a PEPER transfere.
+        # Medicao de hoje: 9 conversas com o cliente falando por ultimo e
+        # apenas 5 marcadas assim. Quatro pessoas esperando sem o painel
+        # avisar ninguem - uma delas havia 4h38.
+        #
+        # Tentei deduzir de `ultima_entrada_cliente_em` contra
+        # `ultima_interacao`, que sairia de graca: erra em 13 de 41,
+        # porque `ultima_interacao` tambem anda por coisas que nao sao
+        # mensagem. Entao a pergunta e respondida onde ela vive - qual
+        # foi a ultima mensagem, e de que lado.
+        #
+        # Uma agregacao para a lista inteira, nao uma consulta por linha.
+        ids_sessoes = [str(s["_id"]) for s in sessoes]
+        ultima_msg = {}
+        try:
+            async for doc in db.db.mensagens.aggregate([
+                {"$match": {"sessao_id": {"$in": ids_sessoes}}},
+                {"$sort": {"data_hora": -1}},
+                {"$group": {
+                    "_id": "$sessao_id",
+                    "direcao": {"$first": "$direcao"},
+                    "quando": {"$first": "$data_hora"},
+                }},
+            ]):
+                ultima_msg[doc["_id"]] = doc
+        except Exception as e:  # noqa: BLE001
+            # Sem isto a fila perde a prioridade, nao a lista.
+            logger.warning("Nao consegui medir quem esta sem resposta: %s", e)
+
         resultado = []
         for sessao in sessoes:
             contato_id = sessao.get("contato_id")
@@ -147,6 +196,12 @@ async def listar_todas_sessoes(search: Optional[str] = None):
                 # atendendo, mesmo tendo a informacao.
                 "dono": sessao.get("posse_de") or sessao.get("atendente_id"),
                 "lida_por": sessao.get("lida_por") or {},
+                # A BOLA ESTA COM A LOJA?
+                # True = a ultima mensagem da conversa e do CLIENTE. E o que
+                # manda a conversa para o topo da fila no painel, e `desde` e o
+                # relogio que diz ha quanto tempo ele espera.
+                "sem_resposta": _ultima_e_do_cliente(ultima_msg, sessao),
+                "sem_resposta_desde": _espera_desde(ultima_msg, sessao),
                 "posse_expira_em": format_iso_brasilia(sessao.get("posse_expira_em")) if sessao.get("posse_expira_em") else None,
                 "pasta": sessao.get("pasta", "entrada"),
             })
