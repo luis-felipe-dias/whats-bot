@@ -2548,6 +2548,18 @@ async def _transferir(
             "human_response_sent": False,
             "aguardando_atendente": True,
             "aguardando_desde": now_utc(),
+            # NAO DEVOLVER (17/12/2026, pedido do Pablo)
+            #
+            # A Peper so transfere quando topa com algo que ela NAO resolve:
+            # o cliente pediu foto, mandou imagem de produto sem codigo, ou
+            # entrou reclamando. Passados 15 minutos sem ninguem pegar, ela
+            # reassumia e voltava a vender - no mesmo caso que a derrotou.
+            # Esperar nao a torna capaz; so faz o cliente ouvir de novo o que
+            # ja nao serviu.
+            #
+            # A conversa volta para ela por um caminho so: o cliente pedindo.
+            # Ver `cliente_pediu_bot`, que limpa esta marca.
+            "nao_devolver": True,
             "dados_contexto.motivo_ia": motivo,
         })
         await FilaHumanaService().criar_ticket(
@@ -2644,6 +2656,8 @@ async def devolver_para_ia(sessao_id: str, motivo: str = "atendente devolveu") -
             "bot_suspenso_ate": None,   # campo antigo, zerado na migracao
             "pasta": "entrada",
             "atendido_por": "peper",
+            # O cliente quis a Peper de volta: ela pode reassumir daqui.
+            "nao_devolver": False,
             "dados_contexto.devolvido_para_ia": motivo,
         })
         await FilaHumanaService().fechar_tickets_da_sessao(sessao_id, motivo="devolvido_ao_bot")
@@ -2672,6 +2686,10 @@ async def devolucao_automatica_elegivel(sessao: Dict[str, Any]) -> bool:
     # da fila tenha estourado. Posse é mais forte que fila.
     from app.core.atendimento import posse_ativa
     if posse_ativa(sessao):
+        return False
+    # Transferencia que a Peper fez por nao dar conta nao volta pelo
+    # relogio. Ver o bloco NAO DEVOLVER em _transferir.
+    if sessao.get("nao_devolver"):
         return False
     if not sessao.get("aguardando_atendente"):
         return False
