@@ -175,6 +175,43 @@ class SessaoService:
                     except:
                         pass
             
+            # NAO REABRE SOZINHA (17/12/2026)
+            #
+            # Medicao: 12 conversas com `data_fim` gravado, status de volta
+            # em "ativa" e pasta "entrada" - todas com a DESPEDIDA como
+            # ultima mensagem. Ninguem falou depois; o atendente clicou
+            # Finalizar e a conversa reapareceu na Entrada.
+            #
+            # De manha atribui isso ao follow-up de 30 min e corrigi aquele
+            # caminho; o sintoma voltou, entao quem reverte e outro. Em vez
+            # de seguir cacando o culpado, a regra fica aqui, no unico
+            # lugar por onde TODA mudanca de status passa: conversa que ja
+            # recebeu despedida so reabre se o CLIENTE falar depois dela.
+            #
+            # Trava so o campo `status` - o resto do update segue normal,
+            # para nao engolir gravacoes legitimas junto.
+            if (dados or {}).get("status") in ("ativa", "humano", "aguardando_atendente"):
+                try:
+                    atual = await db.db.sessoes.find_one({"_id": sessao_id})
+                    fim = (atual or {}).get("data_fim")
+                    if fim:
+                        voltou = await db.db.mensagens.find_one({
+                            "sessao_id": str(sessao_id),
+                            "direcao": "recebida",
+                            "data_hora": {"$gt": fim},
+                        })
+                        if not voltou:
+                            logger.info(
+                                "Sessao %s ja foi despedida: ignorei a volta para %s.",
+                                sessao_id, dados.get("status"),
+                            )
+                            dados = {k: v for k, v in dados.items() if k != "status"}
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Nao consegui checar reabertura de %s: %s", sessao_id, e)
+
+            if not dados:
+                return
+
             dados["ultima_interacao"] = now_utc()
             await db.db.sessoes.update_one({"_id": sessao_id}, {"$set": dados})
             logger.info(f"📝 Sessão atualizada: {sessao_id}")

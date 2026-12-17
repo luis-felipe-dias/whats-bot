@@ -1359,6 +1359,69 @@ def _menciona_grupo(texto: str) -> bool:
     return any(termo in t for termo in _VEIO_DO_GRUPO)
 
 
+def _sa(texto: str) -> str:
+    """Minusculas e sem acento, do mesmo jeito que `_menciona_grupo` faz."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", (texto or "").lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+_CONFIRMA = (
+    "sim", "isso", "isso mesmo", "exato", "exatamente", "foi", "fui",
+    "vi sim", "aham", "uhum", "uhul", "positivo", "com certeza", "certeza",
+    "claro", "e sim", "eh sim", "ss", "sm", "simm", "siim", "yes", "yep",
+    "vi", "vi la", "foi la", "la mesmo", "aqui mesmo", "aff sim",
+)
+
+_PERGUNTA_GRUPO = (
+    "grupo de oferta", "grupo de ofertas", "nosso grupo", "no grupo",
+    "lá no grupo", "la no grupo", "grupo vip", "viu no grupo",
+)
+
+
+def _e_confirmacao(texto: str) -> bool:
+    """Um 'sim' curto, de qualquer jeito que o cliente escreva."""
+    t = _sa((texto or "").strip())
+    t = t.strip(" .!?,;:")
+    if not t or len(t) > 24:
+        return False
+    return t in _CONFIRMA or any(t.startswith(c + " ") for c in _CONFIRMA)
+
+
+def _pergunta_sobre_grupo(texto: str) -> bool:
+    """A fala da Peper perguntou se o cliente veio do grupo."""
+    t = _sa(texto or "")
+    return "?" in t and any(p in t for p in (
+        "grupo de oferta", "nosso grupo", "no grupo", "grupo vip",
+    ))
+
+
+async def _confirmou_o_grupo(sessao_id: str, mensagem: str) -> bool:
+    """
+    O CASO DO "SIM SOLTO" (17/12/2026, apontado pelo Pablo)
+
+    A Leiliane recebeu "Voce viu ele la no nosso grupo de ofertas?" as
+    21:06:51 e respondeu "Sim" tres segundos depois. Ficou sem etiqueta.
+
+    `pergunta_pendente` so e gravada no ramo da FOTO, quando a visao
+    classifica o print como oferta. Nesse caso nao houve foto: a pergunta
+    saiu dentro do texto livre do modelo, junto com a resposta de vendas.
+    Nada ficou guardado, e o "sim" chegou sem nada com que ser comparado.
+
+    Em vez de pedir ao modelo que avise quando pergunta - promessa que
+    ele nao tem como cumprir sempre -, a conferencia e feita no que
+    ficou registrado: a ultima fala da Peper esta no historico, e basta
+    ler se ela terminava nessa pergunta.
+    """
+    if not _e_confirmacao(mensagem):
+        return False
+    ultima = await db.db.mensagens.find_one(
+        {"sessao_id": sessao_id, "direcao": "enviada"},
+        sort=[("data_hora", -1)],
+    )
+    return bool(ultima and _pergunta_sobre_grupo(ultima.get("conteudo") or ""))
+
+
 async def _marcar_origem_grupo(contato_id: str, sessao_id: str) -> None:
     """
     ETIQUETA + ORIGEM (08/12/2026)
@@ -1642,7 +1705,10 @@ async def ia_responder(
     # comeco, antes de qualquer return. E barato: `_marcar_origem_grupo`
     # nao regrava quem ja esta marcado.
     try:
-        if mensagem and _menciona_grupo(mensagem):
+        if mensagem and (
+            _menciona_grupo(mensagem)
+            or await _confirmou_o_grupo(sessao_id, mensagem)
+        ):
             await _marcar_origem_grupo(contato_id, sessao_id)
     except Exception as e:  # noqa: BLE001
         logger.warning("Nao consegui marcar origem de grupo: %s", e)
