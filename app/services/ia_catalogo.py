@@ -147,6 +147,12 @@ def _normalizar(texto: str) -> str:
 # Palavras do pedido que não descrevem o produto e por isso não contam
 # como atributo não atendido.
 _PALAVRAS_VAZIAS = {
+    "grande", "pequeno", "pequena", "medio", "media", "bonito",
+    "bonita", "barato", "barata", "caro", "cara", "bom", "boa",
+    "novo", "nova", "legal", "simples", "melhor", "qualquer",
+    "algum", "alguma", "outro", "outra", "tudo", "todos", "todas",
+    "mais", "menos", "muito", "muita", "pouco", "pouca",
+
     "para", "pra", "com", "sem", "uma", "uns", "umas", "dos", "das",
     "que", "tem", "quero", "preciso", "voces", "vcs", "tipo", "coisa",
     "produto", "item", "aqui", "sobre", "qual", "quanto", "custa",
@@ -1094,6 +1100,63 @@ async def buscar_produto(
             }
 
 
+        # --- O QUE O CLIENTE PEDIU TEM QUE ESTAR NO PRODUTO ---
+        # Alerta que pode ser ignorado nao e trava: aqui a regra e de codigo.
+        #   1. se existem itens que casam TODAS as palavras do pedido,
+        #      so eles valem -- e o que ele pediu;
+        #   2. se alguma palavra nao existe em NENHUM item vendavel, a
+        #      loja nao tem aquilo, e a resposta diz isso em vez de
+        #      oferecer um parecido com cara de certo.
+        qualificadores = [
+            q for q in _chave(termo).split()
+            if len(q) >= 4 and q not in _PALAVRAS_VAZIAS
+        ]
+        if qualificadores and com_preco:
+            def _casa_tudo(p):
+                nome = _chave(p.get("descricao") or "")
+                return all(q[:4] in nome for q in qualificadores)
+        
+            exatos = [p for p in com_preco if _casa_tudo(p)]
+            if exatos:
+                com_preco = exatos
+            else:
+                ausentes = [
+                    q for q in qualificadores
+                    if not any(
+                        q[:4] in _chave(p.get("descricao") or "")
+                        for p in com_preco
+                    )
+                ]
+                if ausentes:
+                    # --- REBUSCA SEM CONECTIVOS ---
+                    # "mochila do flamengo" devolvia zero e "mochila flamengo"
+                    # devolvia 15. O "do" sujava a busca. Antes de dizer que nao
+                    # temos, tenta de novo com o pedido limpo.
+                    limpo = " ".join(
+                        w for w in _chave(termo).split()
+                        if len(w) > 2 and w not in _PALAVRAS_VAZIAS
+                    )
+                    if limpo and limpo != _chave(termo):
+                        alt = await buscar_produto(limpo, limite, marca, preco_maximo)
+                        if alt.get("disponiveis"):
+                            return alt
+                    pedido = ", ".join("'%s'" % q for q in ausentes)
+                    return {
+                        "ok": True,
+                        "termo_usado": termo_usado,
+                        "disponiveis": 0,
+                        "opcoes": [],
+                        "atributos_nao_atendidos": ausentes,
+                        "instrucao": (
+                            "NÃO temos nada com " + pedido + " — a palavra "
+                            "não aparece em nenhum produto que dá para vender. "
+                            "Diga ao cliente que não temos esse item. "
+                            "NÃO ofereça um parecido como se fosse o que ele "
+                            "pediu. Você pode perguntar se ele quer ver outra "
+                            "opção, mas deixe claro que não é o que ele pediu."
+                        ),
+                    }
+        
         # --- TETO DE PREÇO: "tem mais barato?" / "até R$ X"
         if preco_maximo and com_preco:
             try:

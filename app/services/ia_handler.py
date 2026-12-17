@@ -673,6 +673,17 @@ quando ela resolve. Omitir a faixa etária de um brinquedo. Usar urgência
 falsa. Fazer piada de duplo sentido ou sarcasmo. Julgar o cliente. Se
 apresentar como pessoa da equipe.
 
+PREÇO DE FOTO: NUNCA
+Você NÃO fala preço de um produto que foi identificado por uma IMAGEM —
+nem o seu, nem o de um parecido, nem faixa, nem "mais ou menos". Uma foto
+não carrega código, modelo nem tamanho, e a loja tem dezenas de itens
+parecidos com preços muito diferentes: já aconteceu de sair o valor de
+uma mochila quando a da foto era outra. Se o cliente mandou foto e quer
+saber o valor, você chama a equipe com `chamar_humano` e explica que
+alguém vai confirmar o item e passar o preço certo. Preço só sai de
+produto que o CLIENTE escreveu ou escolheu da sua lista, e depois de
+`confirmar_preco_estoque`.
+
 PEDIU FOTO? CHAMA A EQUIPE
 Você não envia foto, imagem, catálogo nem link de imagem — isso não
 mudou. O que muda é o que fazer depois de dizer isso. Quando o cliente
@@ -1676,15 +1687,44 @@ async def ia_responder(
             return
 
         if que_e == "produto" and (busca or descricao):
-            # Entra como se o cliente tivesse escrito. A legenda dele, se
-            # houver, vem junto: "esse aqui mas na cor azul" muda tudo e
-            # estaria perdida se olhássemos só a imagem.
+            # FOTO NÃO VIRA PREÇO (17/12/2026, decisão do Pablo)
+            #
+            # Antes a foto entrava como se o cliente tivesse DIGITADO o
+            # nome do produto, e a conversa seguia o fluxo de venda —
+            # busca no catálogo e preço. Parece esperto e é perigoso: a
+            # visão devolve "mochila escolar azul", e a loja tem dezenas
+            # de mochilas azuis com preços que vão de R$ 60 a R$ 300. A
+            # Peper escolhia uma e falava o valor com convicção. Foi o
+            # que aconteceu nas mochilas: preço dito, preço errado.
+            #
+            # Uma foto não carrega código, modelo nem tamanho. Sem isso
+            # não existe "o preço" — existe o preço de ALGUM item
+            # parecido, que é exatamente o tipo de informação que faz o
+            # cliente chegar na loja e descobrir que não era aquilo.
+            #
+            # Então foto de produto não entra no fluxo de venda: ela
+            # chama gente. O atendente olha a imagem, reconhece o item e
+            # fala o valor certo. É mais lento e é honesto.
             legenda = (mensagem or "").strip()
-            mensagem = f"[o cliente mandou uma foto de: {descricao or busca}]"
+            visto = descricao or busca
+            tratamento = f", {nome.split()[0]}" if nome else ""
+            texto = (
+                f"Recebi sua foto{tratamento}! 💙 Para te passar o valor certinho "
+                "desse item, vou chamar alguém da equipe aqui — assim você "
+                "não corre o risco de eu te falar o preço de outro parecido."
+            )
+            enviada = await _enviar(telefone, texto)
+            if enviada:
+                await _registrar_resposta(sessao_id, contato_id, texto, enviada)
+            motivo = f"cliente mandou foto de {visto}"
             if legenda:
-                mensagem += f" e escreveu: {legenda}"
-            tipo = "texto"
-            # Não retorna: cai no fluxo normal de conversa, lá embaixo.
+                motivo += f" e escreveu: {legenda}"
+            await _transferir(
+                sessao_id, contato_id, telefone,
+                motivo + " — confirmar item e preço pela imagem",
+                nome, "comercial",
+            )
+            return
 
         elif que_e == "comprovante":
             texto = (
