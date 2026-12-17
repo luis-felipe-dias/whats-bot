@@ -107,6 +107,47 @@ class SessaoService:
             
             result = await db.db.sessoes.insert_one(sessao_data)
             sessao_data["_id"] = result.inserted_id
+
+            # TRAVA DE CORRIDA (17/12/2026)
+            #
+            # A Noh mandou "Boa tarde", "Ola" e "Ate qual horario fica aberto hj"
+            # no MESMO segundo (18:12:56). O webhook atendeu as tres em paralelo,
+            # nenhuma achou sessao aberta no find_one la em cima, e duas criaram:
+            # os _id sairam consecutivos (...958d41 e ...958d42). A cliente
+            # recebeu duas saudacoes e dois follow-ups; o painel mostrou duas
+            # linhas dela.
+            #
+            # Entre o find_one e o insert_one cabe uma requisicao inteira, e nao
+            # da para fechar essa janela com upsert: sem indice unico, dois
+            # upserts simultaneos inserem os dois mesmo assim.
+            #
+            # Entao a ordem se inverte: insere primeiro e reconcilia depois.
+            # Todas as requisicoes da rajada enxergam o mesmo conjunto e todas
+            # elegem a MESMA vencedora (o menor _id, que e a mais antiga). Quem
+            # nao venceu apaga a propria e devolve a vencedora, com
+            # `_recem_criada` falso - e por isso que a saudacao nao sai de novo.
+            # A sessao perdedora e apagada microssegundos depois de nascer, antes
+            # de qualquer mensagem ser gravada nela.
+            try:
+                irmas = await db.db.sessoes.find({
+                    "contato_id": contato_id,
+                    "is_group": is_group,
+                    "status": {"$in": ["ativa", "humano", "aguardando_atendente"]},
+                }).sort("_id", 1).to_list(length=5)
+                if irmas and irmas[0]["_id"] != result.inserted_id:
+                    vencedora = irmas[0]
+                    await db.db.sessoes.delete_one({"_id": result.inserted_id})
+                    logger.warning(
+                        "Sessao %s nasceu em corrida com %s; fiquei com a mais antiga.",
+                        result.inserted_id, vencedora["_id"],
+                    )
+                    formatada = self._format_sessao(vencedora)
+                    formatada["_recem_criada"] = False
+                    return formatada
+            except Exception as e:  # noqa: BLE001
+                # Reconciliar e protecao, nao caminho critico: se falhar, a
+                # conversa segue com a sessao recem-criada.
+                logger.warning("Nao consegui reconciliar sessoes em corrida: %s", e)
             logger.info(f"✅ Sessão criada: {result.inserted_id}")
 
             formatada = self._format_sessao(sessao_data)

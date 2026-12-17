@@ -140,7 +140,13 @@ async def listar_todas_sessoes(search: Optional[str] = None):
                 "janela": janela.estado(sessao, canal_de(sessao, contato)),
                 "atendimento": modo_do_contato(contato),
                 "etiquetas": (contato or {}).get("etiquetas", []),
-                "dono": sessao.get("atendente_id"),
+                # QUEM E O DONO (17/12/2026)
+                # `campos_de_posse` grava `posse_de`; `atendente_id` so e
+                # escrito em um caminho. Lendo so o segundo, o painel via
+                # dono=None em 33 de 33 sessoes e nao mostrava quem estava
+                # atendendo, mesmo tendo a informacao.
+                "dono": sessao.get("posse_de") or sessao.get("atendente_id"),
+                "lida_por": sessao.get("lida_por") or {},
                 "posse_expira_em": format_iso_brasilia(sessao.get("posse_expira_em")) if sessao.get("posse_expira_em") else None,
                 "pasta": sessao.get("pasta", "entrada"),
             })
@@ -684,6 +690,51 @@ async def anexar_arquivo(
 # ============================================
 # FINALIZAR SESSÃO
 # ============================================
+# ============================================
+# LEITURA DA CONVERSA (17/12/2026, pedido do Pablo)
+#
+# "Eu nao sei qual cliente eu ja olhei." Nao existia nada que respondesse
+# isso: o card dizia "Em atendimento" para todas, inclusive para as que a
+# Peper estava tocando sozinha.
+#
+# POR QUE UM MAPA E NAO UM CARIMBO SO
+# Hoje a equipe inteira entra como `adm` para agilizar o teste, mas cada
+# pessoa ja tem login proprio. Com um carimbo unico, a leitura da Marcela
+# apagaria o aviso do Pablo. Gravando `{login: quando}`, enquanto todos
+# usam `adm` o efeito e "a loja ja olhou" (que ja evita dois atendentes
+# no mesmo cliente) e, no dia em que cada um entrar com o seu, vira
+# "EU ja olhei" sem tocar em mais nada.
+#
+# Nao existe rotina para desmarcar quando chega mensagem nova: quem
+# compara e o painel, com `ultima_interacao > lida_por[meu_login]`.
+# Mensagem do cliente ou da Peper empurra `ultima_interacao` para frente
+# e o card reacende sozinho.
+#
+# O ponto vira "_" porque chave de documento no Mongo nao aceita ponto.
+# ============================================
+@router.post("/sessoes/{session_id}/lida")
+async def marcar_lida(session_id: str, quem: str = "adm", lida: bool = True):
+    try:
+        from datetime import datetime, timezone
+        chave = (quem or "adm").strip().replace(".", "_").replace("$", "_")
+        campo = f"lida_por.{chave}"
+        if lida:
+            quando = datetime.now(timezone.utc)
+            op = {"$set": {campo: quando}}
+        else:
+            quando = None
+            op = {"$unset": {campo: ""}}
+        await db.db.sessoes.update_one({"_id": ObjectId(session_id)}, op)
+        return {
+            "sucesso": True,
+            "quem": chave,
+            "lida_em": quando.isoformat() if quando else None,
+        }
+    except Exception as e:
+        logger.error(f"Erro ao marcar leitura: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/sessoes/{session_id}/finalizar")
 async def finalizar_sessao(session_id: str):
     try:

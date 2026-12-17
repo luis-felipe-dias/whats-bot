@@ -151,6 +151,12 @@ class FollowupWorker:
             CAMPO: {"$exists": False},                      # TRAVA 2
             "is_group": {"$ne": True},                      # TRAVA 6
             "arquivada": {"$ne": True},                     # TRAVA 7
+            # TRAVA 8: quem ja recebeu a despedida nao e cutucado 30 min depois.
+            # 17/12/2026: o Giulliano foi encerrado as 17:21 e recebeu "ficou
+            # alguma duvida?" as 17:52 - e a conversa voltou para a Entrada.
+            # data_fim preenchido significa despedida dada, qualquer que seja
+            # o status em que a sessao tenha parado.
+            "data_fim": None,
             "status": {"$in": ["ativa", "humano", "aguardando_atendente"]},
         }).to_list(length=MAX_POR_CICLO * 4)
 
