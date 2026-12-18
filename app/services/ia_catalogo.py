@@ -1407,6 +1407,32 @@ async def buscar_produto(
 # nao prometer que tem (ninguem olhou ainda) e nao mandar aguardar sem
 # dizer o motivo.
 # ====================================================================== #
+# ======================================================================
+# "CLARO" NAO E CONECTIVO, E RESPOSTA (18/12/2026)
+#
+# Primeiro caso real depois de ligar a conferencia, as 20:31:
+#
+#   Cliente: "Boa tarde teria lajota de ouro?"
+#   Peper:   "Claro, Luis! Isso quem resolve certinho e a nossa equipe
+#             - ja estou chamando alguem pra te ajudar"
+#
+# A loja nao tem lajota de ouro. A transferencia estava certa; o erro
+# foi a PRIMEIRA PALAVRA. Para o modelo "Claro" era so simpatia antes
+# de passar adiante; para quem le no WhatsApp foi "claro que temos", e
+# a pessoa ficou esperando um produto que nao existe.
+#
+# "Nao prometa que tem" nao bastou, porque o modelo nao classificou
+# "Claro" como promessa. Entao a regra deixa de ser sobre o sentido e
+# passa a ser sobre as palavras: estas nao podem abrir a frase.
+# ======================================================================
+SEM_FALSO_SIM = (
+    " NAO comece a frase com 'Claro', 'Com certeza', 'Temos sim', "
+    "'Perfeito', 'Isso mesmo', 'Sim' nem nada que soe como um SIM: "
+    "quem le entende que o produto existe, e voce ainda nao sabe se "
+    "existe. Comece pelo que voce vai FAZER - 'Vou verificar isso pra "
+    "voce', 'Deixa eu confirmar com a equipe', 'Ja vou perguntar'."
+)
+
 CHAMAR_PARA_CONFERIR = (
     "NAO encerre com um 'nao temos'. O sistema nao enxerga o que esta na "
     "prateleira sem baixa, o que voltou de devolucao nem o que chegou e "
@@ -1419,7 +1445,7 @@ CHAMAR_PARA_CONFERIR = (
     "uma olhada na prateleira e que e rapidinho. "
     "NUNCA prometa que tem - ninguem olhou ainda. NUNCA peca para "
     "aguardar sem dizer o motivo."
-)
+) + SEM_FALSO_SIM
 
 # Quando o que falta nao e o produto, e o preco (18/12/2026, Pablo).
 #
@@ -1441,7 +1467,7 @@ CONFERIR_MAIS_EM_CONTA = (
     "se tem alguma opcao mais em conta na loja. "
     "NUNCA invente desconto nem prometa negociar - quem faz isso e a "
     "equipe, nao voce."
-)
+) + SEM_FALSO_SIM
 
 
 # ---------------------------------------------------------------------- #
