@@ -790,6 +790,68 @@ async def marcar_lida(session_id: str, quem: str = "adm", lida: bool = True):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ============================================
+# CHAMAR ATENDENTE NA MAO (17/12/2026, pedido do Pablo)
+#
+# A Peper transfere quando reconhece que nao da conta. Quando ela NAO
+# reconhece - e isso acontece - a conversa fica cinza no painel e
+# ninguem e avisado. Ate agora o atendente so podia responder por cima,
+# o que nao poe a conversa na fila nem conta em lugar nenhum.
+#
+# Este endpoint e o atalho manual: poe na fila, em vermelho, como se a
+# propria Peper tivesse pedido ajuda.
+#
+# Limpa `data_fim` de proposito. A trava NAO REABRE SOZINHA existe para
+# impedir que o sistema reabra conversa despedida por conta propria;
+# aqui quem esta reabrindo e uma pessoa, de dedo, e isso vale mais.
+#
+# `nao_devolver` entra junto: se um atendente precisou chamar gente, o
+# relogio de 15 minutos nao pode mandar a Peper reassumir depois.
+# ============================================
+@router.post("/sessoes/{session_id}/chamar-atendente")
+async def chamar_atendente(session_id: str, setor: str = "", motivo: str = ""):
+    try:
+        sessao = await db.db.sessoes.find_one({"_id": ObjectId(session_id)})
+        if not sessao:
+            raise HTTPException(status_code=404, detail="sessao nao encontrada")
+
+        destino = setor or sessao.get("setor_responsavel") or "atendimento"
+        await db.db.sessoes.update_one(
+            {"_id": ObjectId(session_id)},
+            {
+                "$set": {
+                    "status": "humano",
+                    "aguardando_atendente": True,
+                    "aguardando_desde": now_utc(),
+                    "setor_responsavel": destino,
+                    "human_response_sent": False,
+                    "nao_devolver": True,
+                    "pasta": "entrada",
+                    "dados_contexto.motivo_ia": motivo or "atendente chamou a equipe pelo painel",
+                },
+                "$unset": {"data_fim": ""},
+            },
+        )
+
+        try:
+            from app.services.fila_humana_service import FilaHumanaService
+            await FilaHumanaService().criar_ticket(
+                sessao_id=session_id,
+                contato_id=str(sessao.get("contato_id") or ""),
+                tipo=destino,
+            )
+        except Exception as e:  # noqa: BLE001
+            # Sem ticket a conversa ja esta na fila pelo campo acima.
+            logger.warning("Nao consegui abrir ticket para %s: %s", session_id, e)
+
+        return {"sucesso": True, "setor": destino}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Erro ao chamar atendente: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/sessoes/{session_id}/finalizar")
 async def finalizar_sessao(session_id: str):
     try:

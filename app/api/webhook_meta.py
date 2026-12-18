@@ -275,8 +275,77 @@ def _traduzir(msg: Dict[str, Any]):
 # 4. Proxy de mídia
 # ---------------------------------------------------------------------- #
 
+# O TIPO DA MIDIA (17/12/2026, apontado pelo Pablo)
+#
+# Isto saia com `application/octet-stream` para TUDO - foto, documento e
+# audio. O navegador nao tem como adivinhar: a imagem baixava sem
+# extensao, o documento virava arquivo sem formato e, no celular, o
+# player se recusava a tocar o audio, porque ele decide se sabe
+# reproduzir pelo tipo declarado.
+#
+# Um sintoma so, tres queixas diferentes.
+#
+# A ordem de quem decide: primeiro a extensao do NOME que o painel
+# manda (unico jeito de separar .docx de .xlsx, que por dentro sao o
+# mesmo zip); depois a assinatura dos primeiros bytes, que nao depende
+# de ninguem mandar nada; e por ultimo o octet-stream de antes.
+_ASSINATURAS = (
+    (b"\x89PNG\r\n\x1a\n", "image/png", "png"),
+    (b"\xff\xd8\xff", "image/jpeg", "jpg"),
+    (b"GIF87a", "image/gif", "gif"),
+    (b"GIF89a", "image/gif", "gif"),
+    (b"%PDF-", "application/pdf", "pdf"),
+    (b"OggS", "audio/ogg", "ogg"),
+    (b"ID3", "audio/mpeg", "mp3"),
+    (b"\xff\xfb", "audio/mpeg", "mp3"),
+    (b"\xff\xf3", "audio/mpeg", "mp3"),
+    (b"\xff\xf2", "audio/mpeg", "mp3"),
+    (b"\x1aE\xdf\xa3", "video/webm", "webm"),
+    (b"PK\x03\x04", "application/zip", "zip"),
+)
+
+
+def _tipo_da_midia(conteudo: bytes, nome: str = ""):
+    """Devolve (content-type, extensao) do que realmente veio."""
+    import mimetypes
+
+    if nome and "." in nome:
+        ext = nome.rsplit(".", 1)[-1].lower()[:8]
+        adivinhado = mimetypes.guess_type("x." + ext)[0]
+        if adivinhado:
+            return adivinhado, ext
+
+    cab = conteudo[:16] if conteudo else b""
+    for assinatura, tipo, ext in _ASSINATURAS:
+        if cab.startswith(assinatura):
+            return tipo, ext
+
+    # Containers que so se identificam depois dos primeiros bytes.
+    if len(cab) >= 12:
+        if cab[:4] == b"RIFF" and cab[8:12] == b"WEBP":
+            return "image/webp", "webp"
+        if cab[4:8] == b"ftyp":
+            marca = bytes(cab[8:12])
+            if marca.startswith(b"M4A"):
+                return "audio/mp4", "m4a"
+            return "video/mp4", "mp4"
+
+    return "application/octet-stream", "bin"
+
+
+def _nome_para_baixar(nome: str, media_id: str, ext: str) -> str:
+    """O nome que o cliente mandou, se houver; senao um com extensao."""
+    limpo = (nome or "").strip().replace('"', "").replace("\\", "")
+    limpo = limpo.replace("/", "-")[:120]
+    if limpo and "." in limpo:
+        return limpo
+    if limpo:
+        return f"{limpo}.{ext}"
+    return f"midia-{media_id[:10]}.{ext}"
+
+
 @router.get("/midia-meta/{media_id}")
-async def servir_midia(media_id: str):
+async def servir_midia(media_id: str, nome: str = ""):
     """
     Entrega a mídia da Meta para o painel.
 
@@ -292,8 +361,16 @@ async def servir_midia(media_id: str):
     if not conteudo:
         return JSONResponse(status_code=502, content={"erro": "falha ao baixar a mídia"})
 
+    tipo, ext = _tipo_da_midia(conteudo, nome)
+    baixado = _nome_para_baixar(nome, media_id, ext)
+
     return Response(
         content=conteudo,
-        media_type="application/octet-stream",
-        headers={"Cache-Control": "private, max-age=3600"},
+        media_type=tipo,
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            # `inline` deixa o navegador TOCAR o audio e EXIBIR a imagem;
+            # o filename e o que o "salvar como" usa.
+            "Content-Disposition": f'inline; filename="{baixado}"',
+        },
     )
