@@ -1089,13 +1089,13 @@ async def buscar_produto(
                 "opcoes": [],
                 "marcas_com_saldo": outras,
                 "instrucao": (
-                    f"Hoje não dá para oferecer esse produto da marca "
-                    f"{marca_alvo}. Diga que no momento não trabalha com essa "
-                    f"marca nesse item — sem falar em estoque, em 'acabou' ou "
-                    f"em quantidade. Não ofereça outra marca como se fosse "
-                    f"{marca_alvo}. Pergunte se ela aceita outra, citando: "
+                    f"No sistema não aparece esse produto da marca "
+                    f"{marca_alvo} — sem falar em estoque, em 'acabou' ou em "
+                    f"quantidade. Não ofereça outra marca como se fosse "
+                    f"{marca_alvo}. Ofereça as que existem: "
                     + (", ".join(outras) if outras else "nenhuma no momento")
-                    + ". Só busque de novo depois que ela responder."
+                    + ". E, no mesmo recado, "
+                    + CHAMAR_PARA_CONFERIR
                 ),
             }
 
@@ -1148,12 +1148,10 @@ async def buscar_produto(
                         "opcoes": [],
                         "atributos_nao_atendidos": ausentes,
                         "instrucao": (
-                            "NÃO temos nada com " + pedido + " — a palavra "
-                            "não aparece em nenhum produto que dá para vender. "
-                            "Diga ao cliente que não temos esse item. "
+                            "No sistema não aparece nada com " + pedido + ". "
                             "NÃO ofereça um parecido como se fosse o que ele "
-                            "pediu. Você pode perguntar se ele quer ver outra "
-                            "opção, mas deixe claro que não é o que ele pediu."
+                            "pediu — se oferecer algo, deixe claro que não é "
+                            "o que ele pediu. " + CHAMAR_PARA_CONFERIR
                         ),
                     }
         
@@ -1179,10 +1177,9 @@ async def buscar_produto(
                         "opcoes": [],
                         "menor_preco": com_preco[0]["preco"],
                         "instrucao": (
-                            f"Não existe abaixo de R$ {teto_fmt}. O mais em conta "
-                            f"que temos é R$ {menor_real}. Diga o valor REAL, não "
-                            f"invente desconto e não prometa negociar — se ela "
-                            f"insistir em preço, use chamar_humano."
+                            f"No sistema não aparece nada abaixo de R$ {teto_fmt}. "
+                            f"O mais em conta que aparece é R$ {menor_real}. "
+                            + CONFERIR_MAIS_EM_CONTA
                         ),
                     }
         # Guardados à parte: não se oferece, mas o painel precisa saber
@@ -1210,9 +1207,10 @@ async def buscar_produto(
                 "instrucao": (
                     "Esses itens NÃO podem ser oferecidos hoje (informação "
                     "INTERNA). Não fale em estoque, em 'acabou' nem em "
-                    "quantidade — o cliente nunca ouve isso. Pergunte se ele "
-                    "aceita ver algo parecido, ou use chamar_humano com o "
-                    "motivo 'verificar <produto>' se ele quiser esse item."
+                    "quantidade — o cliente nunca ouve isso. "
+                    "Este é o caso mais forte para conferir: o produto EXISTE "
+                    "no cadastro, só não tem saldo lançado, e é bem capaz de "
+                    "estar na prateleira. " + CHAMAR_PARA_CONFERIR
                 ),
             }
 
@@ -1378,9 +1376,72 @@ async def buscar_produto(
 
     return {
         "ok": True, "total": 0, "disponiveis": 0, "opcoes": [],
-        "instrucao": "Nada encontrado nem com variações do termo. Pergunte a "
-                     "marca ou o tipo exato antes de afirmar que não tem.",
+        "instrucao": (
+            "Nada encontrado nem com variações do termo. Se o pedido estiver "
+            "vago (só 'caderno', só 'brinquedo'), pergunte a marca ou o tipo "
+            "exato ANTES de chamar alguém — pergunta boa resolve sozinha. "
+            "Se o cliente já disse com clareza o que quer e mesmo assim não "
+            "apareceu nada, " + CHAMAR_PARA_CONFERIR
+        ),
     }
+
+
+# ====================================================================== #
+# CONFERIR NA PRATELEIRA (18/12/2026, pedido do Pablo)
+#
+# Ate aqui, nao achar no sistema terminava a conversa: a Peper dizia que
+# nao tem e o cliente ia embora. Medido em 17 e 18/12: 33 respostas
+# negativas em 21 conversas - duas dezenas de pessoas por semana que
+# sairam com um "nao".
+#
+# O sistema nao e a loja. Produto que chegou e nao foi dado entrada,
+# devolucao que voltou para a gondola, saldo errado por erro de
+# contagem: nada disso aparece aqui, e tudo isso esta na prateleira.
+#
+# Entao o "nao" deixa de ser o fim e passa a ser o comeco de uma
+# conferencia: a equipe e chamada e o cliente fica sabendo por que esta
+# esperando. Segurar a pessoa mais cinco minutos com um motivo honesto
+# vale mais que responder rapido e perder a venda.
+#
+# Duas regras que nao podem ser quebradas, e por isso estao no texto:
+# nao prometer que tem (ninguem olhou ainda) e nao mandar aguardar sem
+# dizer o motivo.
+# ====================================================================== #
+CHAMAR_PARA_CONFERIR = (
+    "NAO encerre com um 'nao temos'. O sistema nao enxerga o que esta na "
+    "prateleira sem baixa, o que voltou de devolucao nem o que chegou e "
+    "ainda nao foi dado entrada - e e nessa hora que a loja perde a venda. "
+    "Faca as duas coisas, nesta ordem: "
+    "(1) chame chamar_humano com area='comercial' e motivo "
+    "'conferir na prateleira: <o que o cliente pediu>'; "
+    "(2) diga ao cliente, com as suas palavras e no seu tom, que no "
+    "sistema nao apareceu, que voce ja chamou alguem da equipe para dar "
+    "uma olhada na prateleira e que e rapidinho. "
+    "NUNCA prometa que tem - ninguem olhou ainda. NUNCA peca para "
+    "aguardar sem dizer o motivo."
+)
+
+# Quando o que falta nao e o produto, e o preco (18/12/2026, Pablo).
+#
+# "Tem mais barato?" com resposta "nao" e a mesma perda de venda com
+# outra roupa. A diferenca e o que a equipe vai olhar: nao e se o item
+# existe - existe, e esta caro para essa pessoa -, e se ha ponta de
+# estoque, promocao de gondola ou um parecido mais em conta que o
+# sistema nao mostra.
+#
+# Negociar preco continua sendo da equipe, nunca da Peper: ela chama,
+# nao promete desconto.
+CONFERIR_MAIS_EM_CONTA = (
+    "Depois de dizer o valor REAL, NAO encerre. "
+    "Faca as duas coisas, nesta ordem: "
+    "(1) chame chamar_humano com area='comercial' e motivo "
+    "'ver opcao mais em conta: <o que o cliente pediu>'; "
+    "(2) diga ao cliente, com as suas palavras, que esse e o valor que "
+    "aparece no sistema e que voce ja chamou alguem da equipe para ver "
+    "se tem alguma opcao mais em conta na loja. "
+    "NUNCA invente desconto nem prometa negociar - quem faz isso e a "
+    "equipe, nao voce."
+)
 
 
 # ---------------------------------------------------------------------- #

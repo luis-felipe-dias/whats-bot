@@ -18,9 +18,12 @@ Escopo do MVP, de propósito curto:
   não só no prompt)
 """
 
+import asyncio
+import contextvars
 import json
 import logging
 import re
+import time as _time
 from datetime import datetime, timedelta, timezone as _tz
 from typing import Any, Dict, List, Optional
 
@@ -35,6 +38,99 @@ from app.services import ia_catalogo
 from app.utils.helpers import now_utc
 
 logger = logging.getLogger(__name__)
+
+
+# =====================================================================
+# UMA RODADA POR CONTATO (18/12/2026, pedido do Pablo)
+#
+# Medido em 4 dias de producao: 915 respostas, 35 repetidas identicas.
+# De 22 pares analisados, 20 tinham o cliente mandando de 2 a 5
+# mensagens picotadas; NENHUM tinha o mesmo message_id. Ou seja: nao e
+# webhook chegando duas vezes - e a Peper tratando cada pedaco da fala
+# do cliente como uma conversa nova.
+#
+# As duas respostas saiam com 0 a 5 segundos de diferenca, o que diz
+# onde o problema mora: a segunda mensagem chega ENQUANTO a primeira
+# ainda esta sendo respondida.
+#
+# A trava resolve isso sem custo nenhum de tempo para quem manda uma
+# mensagem so - que e a maioria. A alternativa discutida (esperar N
+# segundos antes de responder) atrasaria todo mundo para resolver, com
+# 5s, apenas um quarto dos casos: a pausa mediana entre duas mensagens
+# do mesmo cliente e de 13 segundos, nao 5.
+#
+# Uma trava por contato, em memoria. O bot roda num processo unico
+# (uvicorn sem --workers); se um dia virar varios, isto precisa sair
+# para o Mongo.
+# =====================================================================
+_TRAVA_POR_CONTATO: Dict[str, asyncio.Lock] = {}
+
+
+def _trava_do_contato(contato_id: str) -> asyncio.Lock:
+    trava = _TRAVA_POR_CONTATO.get(contato_id)
+    if trava is None:
+        trava = asyncio.Lock()
+        _TRAVA_POR_CONTATO[contato_id] = trava
+    # O dicionario nao cresce sem fim: contato que nao esta em uso sai.
+    if len(_TRAVA_POR_CONTATO) > 500:
+        for k in [k for k, v in _TRAVA_POR_CONTATO.items() if not v.locked()][:200]:
+            if k != contato_id:
+                _TRAVA_POR_CONTATO.pop(k, None)
+    return trava
+
+
+# =====================================================================
+# UMA APRESENTACAO POR CONVERSA
+#
+# Rede de seguranca, nao regra de prompt: o prompt ja manda nao se
+# apresentar duas vezes, e ainda assim saiu "Oi, Mariana! Que alegria
+# ter voce aqui..." tres vezes seguidas para a mesma pessoa.
+#
+# Com a trava acima a maioria desses casos some. Esta parte pega o
+# resto: se a sessao JA recebeu a apresentacao, o paragrafo de boas
+# vindas e cortado antes de sair. Nunca devolve texto vazio - se o
+# corte comer a resposta inteira, manda a original.
+#
+# A marca e verificada na sessao e nao no telefone: cliente que volta
+# amanha abre sessao nova e merece ser recebido de novo.
+# =====================================================================
+_SESSAO_EM_CURSO: contextvars.ContextVar = contextvars.ContextVar(
+    "sessao_em_curso", default=""
+)
+_JA_APRESENTOU: Dict[str, float] = {}
+
+_MARCA_APRESENTACAO = re.compile(
+    r"(sou a peper|que alegria ter voc[eê] aqui|que bom ter voc[eê] aqui)",
+    re.IGNORECASE,
+)
+
+
+def _marcar_apresentada(sessao_id: str) -> None:
+    _JA_APRESENTOU[str(sessao_id)] = _time.time()
+    if len(_JA_APRESENTOU) > 2000:
+        corte = _time.time() - 86400
+        for k in [k for k, v in _JA_APRESENTOU.items() if v < corte]:
+            _JA_APRESENTOU.pop(k, None)
+
+
+def _sem_apresentacao_repetida(texto: str) -> str:
+    """Tira o paragrafo de boas-vindas quando a sessao ja recebeu um."""
+    sessao_id = _SESSAO_EM_CURSO.get()
+    if not sessao_id or not texto or not _MARCA_APRESENTACAO.search(texto):
+        return texto
+
+    if str(sessao_id) not in _JA_APRESENTOU:
+        _marcar_apresentada(sessao_id)
+        return texto
+
+    paragrafos = [p for p in texto.split("\n\n")]
+    sobrou = [p for p in paragrafos if not _MARCA_APRESENTACAO.search(p)]
+    novo = "\n\n".join(p for p in sobrou if p.strip()).strip()
+    if not novo:
+        # So havia a saudacao. Mandar vazio seria pior que repetir.
+        return texto
+    logger.info("Apresentacao repetida cortada na sessao %s", sessao_id)
+    return novo
 
 # Buscas no espelho por conversa. Alto de proposito: nao custa cota do
 # Olist. O teto existe so para ela nao entrar em laco procurando.
@@ -1163,6 +1259,8 @@ async def _enviar(telefone: str, texto: str, botoes: Optional[List[str]] = None)
     Canal antigo (Z-API) não devolve id nenhum: entra o rótulo "enviado",
     que é verdadeiro para o if e nunca vai casar com um wamid de verdade.
     """
+    texto = _sem_apresentacao_repetida(texto)
+
     from app.core.canal import api_por_telefone
     api = await api_por_telefone(telefone)
 
@@ -1676,6 +1774,76 @@ async def _olhar_imagem(file_url: str, mime: Optional[str]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------- #
 
 async def ia_responder(
+    sessao: Dict[str, Any],
+    contato: Dict[str, Any],
+    telefone: str,
+    mensagem: str,
+    tipo: str = "texto",
+    file_url: Optional[str] = None,
+    mime_type: Optional[str] = None,
+) -> None:
+    """
+    Porta de entrada da resposta da Peper: uma rodada por contato.
+
+    Enquanto uma resposta esta sendo gerada, a mensagem seguinte do mesmo
+    cliente espera aqui. Quando a vez dela chega, a pergunta e simples:
+    a resposta anterior saiu DEPOIS desta mensagem ter chegado?
+
+    Se saiu, esta mensagem ja estava no banco quando aquela rodada leu o
+    historico - foi respondida junto, e responder de novo seria repetir.
+    O webhook grava a mensagem do cliente antes de rotear (webhook.py,
+    `salvar_mensagem_webhook`), entao essa conta fecha.
+
+    Se nao saiu, segue normalmente: o cliente escreveu depois da resposta,
+    e isso e uma pergunta nova.
+    """
+    contato_id = str(contato.get("id") or "")
+    sessao_id = str(sessao.get("id") or "")
+    _SESSAO_EM_CURSO.set(sessao_id)
+
+    if not contato_id:
+        return await _ia_responder_corpo(
+            sessao=sessao, contato=contato, telefone=telefone, mensagem=mensagem,
+            tipo=tipo, file_url=file_url, mime_type=mime_type,
+        )
+
+    chegou = now_utc()
+    trava = _trava_do_contato(contato_id)
+    esperou = trava.locked()
+
+    async with trava:
+        if esperou and sessao_id:
+            try:
+                ultima = await db.db.mensagens.find_one(
+                    {"sessao_id": sessao_id, "direcao": "enviada"},
+                    sort=[("data_hora", -1)],
+                )
+                quando = (ultima or {}).get("data_hora")
+                if quando is not None:
+                    # O banco devolve datas ora com fuso, ora sem. Comparar
+                    # as duas formas estoura; aqui as duas viram UTC.
+                    if quando.tzinfo is None:
+                        quando = quando.replace(tzinfo=_tz.utc)
+                    alvo = chegou if chegou.tzinfo else chegou.replace(tzinfo=_tz.utc)
+                    if quando > alvo:
+                        logger.info(
+                            "Mensagem de %s ja foi respondida na rodada anterior; nao repito.",
+                            contato_id,
+                        )
+                        return
+            except Exception as e:  # noqa: BLE001
+                # Na duvida, responder. Calar por causa de uma consulta que
+                # falhou seria deixar o cliente sem resposta nenhuma.
+                logger.warning("Nao consegui checar a rodada anterior: %s", e)
+
+        _SESSAO_EM_CURSO.set(sessao_id)
+        await _ia_responder_corpo(
+            sessao=sessao, contato=contato, telefone=telefone, mensagem=mensagem,
+            tipo=tipo, file_url=file_url, mime_type=mime_type,
+        )
+
+
+async def _ia_responder_corpo(
     sessao: Dict[str, Any],
     contato: Dict[str, Any],
     telefone: str,
